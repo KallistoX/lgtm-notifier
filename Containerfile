@@ -1,4 +1,4 @@
-# The notifier as one static program, in an image with nothing else in it but the usual certificate authorities.
+# The notifier as one static program, in an image with nothing else in it but the usual certificate authorities and a list of the packages it is made of.
 #
 # Builds for the machine it runs on. Another one: `--platform linux/arm64`. The compiler itself then still runs natively.
 # `--target gitea-probe` builds the image for the tests instead, see README.md.
@@ -41,6 +41,8 @@ RUN mkdir -p /image/etc/pki/tls/certs /image/etc/ssl/certs /image/state /image/s
     && cp /etc/ssl/certs/ca-certificates.crt /image/etc/pki/tls/certs/ca-bundle.crt \
     && ln -s /state/ca-certificates.crt /image/etc/ssl/certs/ca-certificates.crt \
     && chown 65532:65532 /image/state
+COPY Package.resolved tools/package-list.pl /list/
+RUN perl /list/package-list.pl < /list/Package.resolved > /image/packages.cdx.json
 
 FROM scratch
 # Swift looks at /etc/ssl first. The link there leads nowhere until someone sets CA_FILE, see Certificates.swift.

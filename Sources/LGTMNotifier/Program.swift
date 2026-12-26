@@ -2,8 +2,6 @@ import Foundation
 import LGTMCore
 
 package enum Program {
-    package static let version = "1.0.0"
-
     /// `lgtm-notifier health`: for the container. Reads only the state, so it needs no open port.
     package static func isHealthy(_ settings: Settings, at now: Date = .now) -> Bool {
         Keeper.read(settings.state)?.healthyUntil.map { $0 > now } ?? false

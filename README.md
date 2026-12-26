@@ -143,7 +143,7 @@ networks:
 podman build --format docker -t lgtm-notifier -f Containerfile .
 ```
 
-With Docker it is `docker build` without `--format docker`. To update, get the new version of this repository and build again. Then write `image: lgtm-notifier` in `compose.yaml`, with Podman `localhost/lgtm-notifier`. The image holds one static program and the usual certificate authorities, nothing else.
+With Docker it is `docker build` without `--format docker`. To update, get the new version of this repository and build again. Then write `image: lgtm-notifier` in `compose.yaml`, with Podman `localhost/lgtm-notifier`. The image holds one static program, the usual certificate authorities and a list of the packages in the program, nothing else.
 
 ## How it works
 
@@ -190,7 +190,7 @@ tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe
 
 Please open an issue at [KallistoX/lgtm](https://github.com/KallistoX/lgtm/issues), the same place as for the app.
 
-Development happens on our own Gitea. This repository gets one commit for each version, and the tag starts [the workflow](.github/workflows/release.yml): every test with a real Gitea, the image for x86 and ARM, the whole path with each of the two images, and only then it is published.
+Development happens on our own Gitea. This repository gets one commit for each version, and the tag starts [the workflow](.github/workflows/release.yml): every test with a real Gitea, the image for x86 and ARM, the whole path with each of the two images, a scan for known holes, and only then the image gets its version. How to take part: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Language
 

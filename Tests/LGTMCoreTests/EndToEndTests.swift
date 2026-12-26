@@ -121,7 +121,8 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
 
         #expect(try await g.api("DELETE", "users/leo/tokens/one", asUser: "leo").0 == 204)
         try await wait("8 token gone") { try await messages().last == "access" }
-        #expect(try await states().last?.trouble == .tokenInvalid)
+        // The state goes out right after the notification, so it can arrive a moment later.
+        try await wait("8 state says so") { try await states().last?.trouble == .tokenInvalid }
         try await wait("9 unhealthy") { try await host("health") == "unhealthy" }
         let old = token
         try await newToken("two")

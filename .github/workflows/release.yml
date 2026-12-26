@@ -1,6 +1,6 @@
 name: release
-# For GitHub. On a version tag: every test, the image for x86 and ARM, the whole path with each of them, and only then both are published.
-# On the branch `trial` the same without publishing. tools/publish-to-github.sh pushes both.
+# For GitHub. On a version tag: every test, the image for x86 and ARM, the whole path with each of them. Then both are uploaded without a version name,
+# scanned and signed, and only then they get their names and the release page. On the branch `trial`: only tests and images, nothing is published.
 on:
   push:
     tags: ["[0-9]+.[0-9]+.[0-9]+"]
@@ -9,8 +9,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
+env:
+  IMAGE: ghcr.io/kallistox/lgtm-notifier
 
 jobs:
   image:
@@ -68,17 +68,19 @@ jobs:
           path: ${{ matrix.arch }}.tar
           retention-days: 1
 
-  publish:
+  candidate:
     needs: image
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
-      # Both for the signed proof that the image comes from this repository.
+      # Both for the signed proof that the images come from this repository.
       id-token: write
       attestations: write
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,18 +90,62 @@ jobs:
           pattern: image-*
           merge-multiple: true
           path: images
-      - name: Publish both as one image
-        id: publish
+      - name: Upload without a version name
+        id: upload
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # The attestation below pushes to the registry too and looks for the login in Docker's file.
-          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
-          digest=$(REGISTRY_AUTH_FILE=$HOME/.docker/config.json tools/publish-image.sh ghcr.io/kallistox/lgtm-notifier "$GITHUB_REF_NAME" images/amd64.tar images/arm64.tar)
+          # The proof of origin below pushes to the registry too and looks for the login in Docker's file.
+          docker login ghcr.io -u "$REGISTRY_USER" --password-stdin <<< "$REGISTRY_TOKEN"
+          export REGISTRY_AUTH_FILE=$HOME/.docker/config.json
+          digest=$(.github/release/upload.sh "$IMAGE" "$GITHUB_REF_NAME" amd64=images/amd64.tar arm64=images/arm64.tar)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          python3 .github/release/registry.py images "$IMAGE" "$digest" | awk '{ print $1 "=" $2 }' | tee -a "$GITHUB_OUTPUT"
+      - name: Known holes, in the uploaded images
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          AMD64: ${{ steps.upload.outputs.amd64 }}
+          ARM64: ${{ steps.upload.outputs.arm64 }}
+        run: .github/release/scan.sh "$IMAGE" "amd64=$AMD64" "arm64=$ARM64"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-name: "${{ env.IMAGE }}", subject-digest: "${{ steps.upload.outputs.amd64 }}", push-to-registry: true }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-name: "${{ env.IMAGE }}", subject-digest: "${{ steps.upload.outputs.arm64 }}", push-to-registry: true }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-name: "${{ env.IMAGE }}", subject-digest: "${{ steps.upload.outputs.digest }}", push-to-registry: true }
+
+  names:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # One release at a time for the whole repo. `max` keeps the waiting ones, GitHub does not promise their order.
+    concurrency:
+      group: names
+      queue: max
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          subject-name: ghcr.io/kallistox/lgtm-notifier
-          subject-digest: ${{ steps.publish.outputs.digest }}
-          push-to-registry: true
+          persist-credentials: false
+      - name: Version names
+        id: names
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+        run: python3 .github/release/registry.py names "$IMAGE" "$GITHUB_REF_NAME" "$DIGEST" | tee -a "$GITHUB_OUTPUT"
+      - name: Release page
+        if: steps.names.outputs.overtaken == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST: ${{ steps.names.outputs.latest }}
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && { echo "The page exists"; exit 0; }
+          git log -1 --format=%b > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --latest="$LATEST"
