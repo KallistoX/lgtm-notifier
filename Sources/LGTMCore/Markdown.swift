@@ -174,29 +174,6 @@ private struct BlockReader {
     }
 }
 
-enum MarkdownTable {
-    /// The header row, if there really is a separator row below it.
-    static func header(_ line: String, _ below: String) -> [String]? {
-        let t = below.trimmingCharacters(in: .whitespaces)
-        guard t.hasPrefix("|"), t.contains("-"), t.allSatisfy({ "|-: ".contains($0) }) else { return nil }
-        return fields(line)
-    }
-
-    static func fields(_ line: String) -> [String] {
-        var fields = [""], escaped = false
-        for c in line.trimmingCharacters(in: .whitespaces) {
-            if escaped { fields[fields.count - 1] += c == "|" ? "|" : "\\\(c)"; escaped = false }
-            else if c == "\\" { escaped = true }
-            else if c == "|" { fields.append("") }
-            else { fields[fields.count - 1].append(c) }
-        }
-        if escaped { fields[fields.count - 1] += "\\" }
-        fields.removeFirst()
-        if fields.last?.allSatisfy(\.isWhitespace) == true { fields.removeLast() }
-        return fields.map { $0.trimmingCharacters(in: .whitespaces) }
-    }
-}
-
 /// Text within a line: HTML becomes Markdown or is dropped, images become links. Code stays as it is.
 enum InlineText {
     private static func re(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern, options: .caseInsensitive) }

@@ -1,0 +1,93 @@
+{
+  "about": "Someone wants to see exactly this pull request, for example from a notification. Only the app does that",
+  "common": {
+    "bodies": {
+      "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "state": "open", "draft": false, "mergeable": true, "labels": [], "user": {"login": "ann"}, "head": {"sha": "h1", "ref": "topic"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "a/b"}}},
+      "hit": {"id": 1, "number": 1, "title": "fix: a title", "body": null, "state": "open", "repository": {"full_name": "a/b"}},
+      "repo": {"id": 1, "full_name": "a/b", "open_pr_counter": 1, "permissions": {"admin": true, "push": true}},
+      "green": {"id": 1, "context": "ci", "status": "success", "description": null},
+      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": false, "status_check_contexts": [], "user_can_merge": true, "commit": {"id": "m1"}}
+    },
+    "usual": [
+      {"get": "issues/search?created=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []},
+      {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}},
+      {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+      {"get": "a/b/pulls?state=open", "body": ["@pull"]},
+      {"get": "a/b/branch_protections", "body": []},
+      {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}
+    ]
+  },
+  "cases": [
+    {"name": "asked for although it does not belong in the list",
+     "levels": {"a/b": "mine"},
+     "including": ["A/B#1", "a/b#1"],
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "a/b/pulls/1", "body": "@pull"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "onRequest": ["a/b#1"]}}
+     ]},
+    {"name": "asked for in a repository of others",
+     "including": ["c/d#5"],
+     "looks": [
+       {"answers": [{"get": "c/d/pulls/5", "body": {"@": "pull", "number": 5, "head": {"sha": "h5", "ref": "t"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "c/d"}}}},
+                    {"get": "c/d/branch_protections", "body": []},
+                    {"get": "c/d/commits/h5/status", "body": {"statuses": ["@green"]}}],
+        "expect": {"pulls": {"a/b#1": {}, "c/d#5": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "onRequest": ["c/d#5"], "readOnlyRepos": ["c/d"]}}
+     ]},
+    {"name": "written differently in the notification",
+     "including": ["C/D#5"],
+     "looks": [
+       {"answers": [{"get": "C/D/pulls/5", "body": {"@": "pull", "number": 5, "head": {"sha": "h5", "ref": "t"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "c/d"}}}},
+                    {"get": "c/d/branch_protections", "body": []},
+                    {"get": "c/d/commits/h5/status", "body": {"statuses": ["@green"]}}],
+        "expect": {"pulls": {"a/b#1": {}, "c/d#5": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "onRequest": ["c/d#5"], "readOnlyRepos": ["c/d"]}}
+     ]},
+    {"name": "asked for, and the answer does not name the repository",
+     "including": ["c/d#5"],
+     "looks": [
+       {"answers": [{"get": "c/d/pulls/5", "body": {"@": "pull", "number": 5, "head": {"sha": "h5", "ref": "t"}, "base": {"ref": "main"}}},
+                    {"get": "c/d/branch_protections", "body": []},
+                    {"get": "c/d/commits/h5/status", "body": {"statuses": ["@green"]}}],
+        "expect": {"pulls": {"a/b#1": {}, "c/d#5": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "onRequest": ["c/d#5"], "readOnlyRepos": ["c/d"]}}
+     ]},
+    {"name": "asked for and closed",
+     "including": ["c/d#5"],
+     "looks": [
+       {"answers": [{"get": "c/d/pulls/5", "body": {"@": "pull", "number": 5, "head": {"sha": "h5", "ref": "t"}, "state": "closed"}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "closed": ["c/d#5"]}}
+     ]},
+    {"name": "asked for and renamed, no redirect is followed",
+     "including": ["c/d#5"],
+     "looks": [
+       {"answers": [{"get": "c/d/pulls/5", "status": 301}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "closed": ["c/d#5"]}}
+     ]},
+    {"name": "asked for and gone",
+     "including": ["c/d#5"],
+     "looks": [
+       {"answers": [{"get": "c/d/pulls/5", "status": 404}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "closed": ["c/d#5"]}}
+     ]},
+    {"name": "asked for and not loaded",
+     "including": ["c/d#5"],
+     "looks": [
+       {"answers": [{"get": "c/d/pulls/5", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "notLoaded": ["c/d#5"]}}
+     ]},
+    {"name": "asked for in a completely known repository: it is not open",
+     "including": ["a/b#77"],
+     "looks": [
+       {"answers": [],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "what does not look like a pull request is not asked for",
+     "including": ["a/../../user#1", "a#1", "../b#1", "x/..#1", "a/b#0", "c/d#99999999999999999999"],
+     "looks": [
+       {"answers": [],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]}
+  ]
+}

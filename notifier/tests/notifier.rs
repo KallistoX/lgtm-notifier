@@ -1,0 +1,950 @@
+//! The whole notifier. Everything around it is made up: the files, an iPhone, the relay and Gitea. Only the clock is set by hand.
+
+#[path = "common/gitea.rs"]
+mod fake;
+#[path = "common/net.rs"]
+mod net;
+
+use fake::{check, pull, pulls, repo};
+use hpke::{Deserializable, Kem, OpModeR, Serializable, aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256, single_shot_open};
+use lgtm_notifier::{
+    authorities::Authorities,
+    config::Config,
+    date::Date,
+    gitea::AccessError,
+    json,
+    keys::{SenderKey, base64url, from_base64url, random},
+    memory::Keeper,
+    notifier::Notifier,
+    problem::Problem,
+    secret_files::SecretFile,
+    settings::{Choice, LabelFilter, ReasonChoice, Settings},
+    setup_code::{DeliveryAddress, SetupCode},
+    slot::Slot,
+};
+use net::{Reply, Request, Server, answering, authority, certificate, reply, trusting};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
+    time::Duration,
+};
+
+type PrivateKey = <X25519HkdfSha256 as Kem>::PrivateKey;
+
+/// What the app keeps to itself.
+struct Phone {
+    address: DeliveryAddress,
+    slot_key: [u8; 32],
+    signer: SenderKey,
+    receiving: PrivateKey,
+    number: i64,
+}
+impl Phone {
+    fn new() -> Self {
+        let address = DeliveryAddress::parse(&format!("pra_{}", base64url(random::<32>()))).unwrap();
+        let receiving = PrivateKey::from_bytes(&random::<32>()).unwrap();
+        Self { address, slot_key: random(), signer: SenderKey::new(), receiving, number: 0 }
+    }
+    fn settings(&self, choice: Choice, accepted: Option<Vec<u8>>, number: i64) -> Vec<u8> {
+        let public_key = X25519HkdfSha256::sk_to_pk(&self.receiving).to_bytes().into();
+        let s = Settings { number, public_key, choice, accepted, misunderstood: false };
+        Slot::Settings.seal(json::sorted(&s), &self.slot_key, &self.signer).unwrap()
+    }
+    fn state(&self, sealed: &[u8]) -> Option<Value> {
+        let id = |c: &[u8]| json::bytes32(&serde_json::from_slice::<Value>(c).ok()?["id"]);
+        serde_json::from_slice(&Slot::State.open(sealed, &self.slot_key, id).ok()?).ok()
+    }
+    fn message(&self, sealed: &[u8]) -> Option<Value> {
+        let key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(sealed.get(1..33)?).ok()?;
+        let info = b"lgtm/notification/v1";
+        let text = single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &self.receiving, &key, info, &sealed[33..], b"").ok()?;
+        let end = text.iter().rposition(|b| *b == b'}')?;
+        serde_json::from_slice(&text[..=end]).ok()
+    }
+}
+
+struct Refusal {
+    /// How the path ends. Empty: every request.
+    path: &'static str,
+    status: u16,
+    word: &'static str,
+    wait: Option<i64>,
+}
+struct Relay {
+    phone: Phone,
+    refusal: Option<Refusal>,
+    settings: Option<Vec<u8>>,
+    tag: u32,
+    messages: Vec<Value>,
+    collapse: Vec<String>,
+    states: Vec<Value>,
+}
+impl Relay {
+    fn answer(&mut self, r: &Request) -> Reply {
+        let error = |status, word: &str| reply(status, json!({"error": word}).to_string());
+        if r.header("Authorization") != Some(&format!("Bearer {}", self.phone.address.text())) {
+            return error(400, "bad_credentials");
+        }
+        if let Some(f) = self.refusal.as_ref().filter(|f| r.path.ends_with(f.path)) {
+            let a = error(f.status, f.word);
+            return f.wait.map_or(a.clone(), |w| a.with("Retry-After", w));
+        }
+        match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/v1/slots/settings") => {
+                let tag = format!("\"{}\"", self.tag);
+                match &self.settings {
+                    None => reply(204, ""),
+                    Some(_) if r.header("If-None-Match") == Some(&tag) => reply(304, ""),
+                    Some(s) => reply(200, s.clone()).with("ETag", tag),
+                }
+            }
+            ("PUT", "/v1/slots/state") => match self.phone.state(&r.body).filter(|_| r.body.len() == 16_384) {
+                Some(s) => {
+                    self.states.push(s);
+                    reply(204, "")
+                }
+                None => error(400, "bad_request"),
+            },
+            ("POST", "/v1/notification") => {
+                let v: Value = serde_json::from_slice(&r.body).unwrap();
+                let (id, payload) = (v["collapse_id"].as_str().unwrap(), from_base64url(v["payload"].as_str().unwrap()).unwrap());
+                let Some(m) = self.phone.message(&payload).filter(|_| v["ttl"] == 86_400 && !id.is_empty() && id.len() <= 64) else { return error(400, "bad_request") };
+                self.messages.push(m);
+                self.collapse.push(id.into());
+                reply(201, "{}")
+            }
+            _ => reply(404, ""),
+        }
+    }
+}
+
+/// One certificate for all of them.
+static AUTHORITY: LazyLock<(net::Certificate, net::Certificate)> = LazyLock::new(|| {
+    let ca = authority();
+    let own = certificate("localhost", true, Some(false), net::VALID, Some(&ca));
+    (ca, own)
+});
+
+struct Rig {
+    folder: PathBuf,
+    now: Date,
+    gitea: Arc<Mutex<fake::Gitea>>,
+    relay: Arc<Mutex<Relay>>,
+    gitea_server: Server,
+    relay_server: Server,
+    log: Arc<Mutex<Vec<String>>>,
+}
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+impl Rig {
+    fn new() -> Self {
+        let folder = std::env::temp_dir().join(format!("lgtm-{}", base64url(random::<9>())));
+        for f in ["secrets", "state"] {
+            fs::create_dir_all(folder.join(f)).unwrap();
+        }
+        let gitea = Arc::new(Mutex::new(fake::Gitea::new([("a/b", repo(vec![]))])));
+        let relay = Relay { phone: Phone::new(), refusal: None, settings: None, tag: 0, messages: vec![], collapse: vec![], states: vec![] };
+        let relay = Arc::new(Mutex::new(relay));
+        let (g, r) = (gitea.clone(), relay.clone());
+        let gitea_server = answering(Some(&AUTHORITY.1), move |q| g.lock().unwrap().answer(q));
+        let relay_server = answering(Some(&AUTHORITY.1), move |q| r.lock().unwrap().answer(q));
+        let rig = Self { folder, now: Date::read("2026-12-23T04:26:40Z").unwrap(), gitea, relay, gitea_server, relay_server, log: Arc::default() };
+        rig.write("gitea-token", "good\n");
+        rig.write("setup-code", &(rig.code() + "\n"));
+        rig.choose(|_| {});
+        rig
+    }
+    fn gitea(&self) -> MutexGuard<'_, fake::Gitea> {
+        self.gitea.lock().unwrap()
+    }
+    fn relay(&self) -> MutexGuard<'_, Relay> {
+        self.relay.lock().unwrap()
+    }
+    fn set_pulls(&self, pulls: Vec<Value>) {
+        self.gitea().repo("a/b").pulls = pulls;
+    }
+
+    fn code(&self) -> String {
+        let r = self.relay();
+        let server = |s: &Server| format!("localhost:{}", s.port);
+        let (address, slot_key, verify_key) = (r.phone.address.clone(), r.phone.slot_key, r.phone.signer.id());
+        SetupCode { relay: server(&self.relay_server), gitea: server(&self.gitea_server), address, slot_key, verify_key }.text()
+    }
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.folder.join("secrets").join(name), text).unwrap();
+    }
+
+    /// What the app does when someone changes something.
+    fn choose(&self, f: impl FnOnce(&mut Choice)) {
+        self.choose_with(None, f);
+    }
+    fn choose_with(&self, accepted: Option<Vec<u8>>, f: impl FnOnce(&mut Choice)) {
+        let mut c = Choice::default();
+        f(&mut c);
+        let mut r = self.relay();
+        r.phone.number += 1;
+        let sealed = r.phone.settings(c, accepted, r.phone.number);
+        r.settings = Some(sealed);
+        r.tag += 1;
+    }
+    fn store_settings(&self, sealed: Option<Vec<u8>>) {
+        let mut r = self.relay();
+        r.settings = sealed;
+        r.tag += 1;
+    }
+    fn refuse(&self, path: &'static str, status: u16, word: &'static str, wait: Option<i64>) {
+        self.relay().refusal = Some(Refusal { path, status, word, wait });
+    }
+    fn accept(&self) {
+        self.relay().refusal = None;
+    }
+
+    fn config(&self) -> Config {
+        Config { interval: 60, internal_address: None, ca_file: None, secrets: self.folder.join("secrets"), state: self.folder.join("state") }
+    }
+    fn notifier(&self) -> Notifier {
+        let log = self.log.clone();
+        let log = Rc::new(move |t: &str| log.lock().unwrap().push(t.to_owned()));
+        Notifier::new(self.config(), trusting(&AUTHORITY.0), |_| None, log, "1.2.3", Duration::ZERO)
+    }
+    /// Goes on by a minute each time.
+    fn rounds(&mut self, n: &mut Notifier, count: usize) {
+        for _ in 0..count {
+            self.now = self.now + 60.0;
+            n.round(self.now);
+        }
+    }
+
+    /// What arrived since the last call.
+    fn arrived(&self) -> Vec<String> {
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        std::mem::take(&mut self.relay().messages)
+            .iter()
+            .map(|m| match (m.get("notice"), m.get("count")) {
+                (Some(kind), Some(n)) => format!("{} {n}", text(kind)),
+                (Some(kind), None) => text(kind),
+                _ => format!("{} {}#{}", text(&m["reason"]), text(&m["target"]["repo"]), m["target"]["number"]),
+            })
+            .collect()
+    }
+    fn states(&self) -> usize {
+        self.relay().states.len()
+    }
+    /// From the last state.
+    fn told(&self, field: &str) -> Value {
+        self.relay().states.last().unwrap()[field].clone()
+    }
+    fn senders(&self) -> Vec<Value> {
+        self.relay().states.iter().map(|s| s["id"].clone()).collect()
+    }
+    fn is_healthy(&self) -> bool {
+        Keeper::read(&self.config().state).and_then(|m| m.healthy_until).is_some_and(|t| t > self.now)
+    }
+    fn said(&self) -> String {
+        self.log.lock().unwrap().join("\n")
+    }
+    fn notifications(&self) -> usize {
+        self.relay_server.count("/v1/notification")
+    }
+}
+fn nothing() -> [&'static str; 0] {
+    []
+}
+
+// MARK: What arrives
+
+#[test]
+fn from_the_first_start_to_a_notification() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 1);
+    // Whatever is there already is no news.
+    assert_eq!(r.arrived(), ["set-up"]);
+    r.set_pulls(pulls(1..=2));
+    r.rounds(&mut n, 1);
+    // The checks may not even have started yet.
+    assert_eq!(r.arrived(), nothing());
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["ready a/b#2"]);
+    r.rounds(&mut n, 3);
+    assert_eq!(r.arrived(), nothing());
+    assert!(r.is_healthy());
+}
+
+#[test]
+fn looks_again_soon_after_a_new_commit() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.set_pulls(pulls(1..=1));
+    r.now = r.now + 60.0;
+    assert_eq!(n.round(r.now), r.now + 20.0);
+    r.now = r.now + 20.0;
+    r.arrived();
+    assert_eq!(n.round(r.now), r.now + 60.0);
+    assert_eq!(r.arrived(), ["ready a/b#1"]);
+}
+
+#[test]
+fn nothing_twice_after_a_restart() {
+    let mut r = Rig::new();
+    let mut first = r.notifier();
+    r.rounds(&mut first, 1);
+    r.set_pulls(pulls(1..=1));
+    let mut second = r.notifier();
+    r.rounds(&mut second, 2);
+    assert_eq!(r.arrived(), ["set-up", "ready a/b#1"]);
+    let mut third = r.notifier();
+    r.rounds(&mut third, 3);
+    assert_eq!(r.arrived(), nothing());
+    // It is still the same one for the app.
+    let all = r.senders();
+    assert!(all.len() == 3 && all.iter().all(|s| *s == all[0]));
+}
+
+fn switched(is_on: bool) -> ReasonChoice {
+    ReasonChoice { is_on, labels: LabelFilter::default(), delay: 0 }
+}
+#[test]
+fn follows_the_choice_in_the_app() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.choose(|c| c.reasons.extend([("ready".into(), switched(false)), ("red".into(), switched(true))]));
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 3);
+    assert_eq!(r.arrived(), ["set-up"]);
+    r.gitea().repo("a/b").checks = check("failure");
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["red a/b#1"]);
+    assert_eq!(r.told("settings"), 2);
+}
+
+/// The relay sees that value. It must stay the same for a pull request and tell nothing about it.
+#[test]
+fn a_newer_one_replaces_the_older_one() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.set_pulls(pulls(1..=2));
+    r.rounds(&mut n, 2);
+    let mut changed = pull(1);
+    changed["head"]["sha"] = json!("s9");
+    r.set_pulls(vec![changed, pull(2)]);
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), ["set-up", "ready a/b#1", "ready a/b#2", "ready a/b#1"]);
+    let c = r.relay().collapse.clone();
+    assert!(c.len() == 4 && c[1] == c[3] && BTreeSet::from_iter(&c).len() == 3);
+    assert!(!c.concat().contains("a/b"));
+}
+
+// MARK: The relay
+
+#[test]
+fn keeps_what_the_relay_did_not_take() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("/v1/notification", 503, "apns_unavailable", Some(5));
+    r.set_pulls(pulls(1..=2));
+    r.rounds(&mut n, 3);
+    // After the first refusal it does not try the others.
+    assert_eq!(r.notifications(), 1 + 2);
+    r.accept();
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["set-up", "ready a/b#1", "ready a/b#2"]);
+}
+
+#[test]
+fn what_is_over_by_then_is_not_sent() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("/v1/notification", 503, "apns_unavailable", Some(5));
+    r.set_pulls(pulls(1..=2));
+    r.rounds(&mut n, 2);
+    r.set_pulls(pulls(2..=2));
+    r.accept();
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["set-up", "ready a/b#2"]);
+}
+
+#[test]
+fn many_at_once_become_one() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.set_pulls(pulls(1..=6));
+    r.rounds(&mut n, 4);
+    assert_eq!(r.arrived(), ["set-up", "several 6"]);
+}
+
+/// The app says "7 pull requests", so that is what has to be counted. One can be new and ready at the same time.
+#[test]
+fn counts_pull_requests_and_not_reasons() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.choose(|c| c.reasons.extend([("new".into(), switched(true))]));
+    r.rounds(&mut n, 1);
+    r.refuse("/v1/notification", 503, "apns_unavailable", Some(5));
+    r.set_pulls(pulls(1..=3));
+    r.rounds(&mut n, 2);
+    r.accept();
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["set-up", "several 3"]);
+}
+
+#[test]
+fn drops_what_nobody_wants_any_more() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("/v1/notification", 409, "device_unregistered", None);
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 2);
+    r.accept();
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), ["set-up"]);
+}
+
+#[test]
+fn the_day_is_full() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("/v1/notification", 429, "rate_limited", Some(7200));
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 2);
+    r.accept();
+    let before = r.notifications();
+    r.rounds(&mut n, 60);
+    assert_eq!(r.notifications(), before);
+    assert!(r.told("problem") == "limit" && r.is_healthy());
+    r.rounds(&mut n, 70);
+    assert_eq!(r.arrived(), ["set-up", "ready a/b#1"]);
+    assert_eq!(r.told("problem"), Value::Null);
+}
+
+#[test]
+fn turned_off_and_on_again() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.arrived();
+    r.refuse("", 410, "unknown_address", None);
+    r.rounds(&mut n, 1);
+    let (relay, gitea, states) = (r.relay_server.count(""), r.gitea_server.count(""), r.states());
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 60);
+    // Every five minutes at first, and Gitea has nothing to do with it.
+    assert_eq!((r.relay_server.count("") - relay, r.gitea_server.count("")), (12, gitea));
+    assert!(r.is_healthy());
+    r.rounds(&mut n, 24 * 60);
+    let later = r.relay_server.count("");
+    r.rounds(&mut n, 120);
+    assert_eq!(r.relay_server.count("") - later, 2);
+    r.accept();
+    r.rounds(&mut n, 60);
+    // What happened meanwhile stays unsaid, but the app hears from it at once.
+    assert_eq!(r.arrived(), nothing());
+    assert!(r.states() > states);
+    r.set_pulls(pulls(1..=2));
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), ["ready a/b#2"]);
+}
+
+/// Whoever watches the log would otherwise get an alarm just because someone wants some quiet.
+#[test]
+fn a_sign_of_life_also_while_turned_off() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("", 410, "unknown_address", None);
+    r.rounds(&mut n, 30);
+    let off = r.said().lines().filter(|l| *l == "Running. Notifications are turned off.").count();
+    assert!((5..=6).contains(&off), "{off}");
+    r.accept();
+    r.rounds(&mut n, 10);
+    assert_eq!(r.said().lines().last(), Some("Running. Open pull requests: 0."));
+}
+
+/// The app waits for it right after someone turns notifications on.
+#[test]
+fn reports_at_once_when_turned_on_again() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("", 410, "unknown_address", None);
+    r.rounds(&mut n, 1);
+    r.accept();
+    r.rounds(&mut n, 5);
+    assert_eq!(r.states(), 2);
+}
+
+#[test]
+fn blocked_means_once_a_day() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.refuse("", 409, "device_blocked", None);
+    r.rounds(&mut n, 24 * 60 - 1);
+    assert_eq!((r.relay_server.count(""), r.gitea_server.count("")), (1, 0));
+    assert!(!r.is_healthy());
+    r.accept();
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), ["set-up"]);
+}
+
+/// Without the choice nobody knows what is wanted.
+#[test]
+fn without_settings_nothing_is_sent() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    let settings = r.relay().settings.clone();
+    r.store_settings(None);
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), nothing());
+    assert!(r.gitea_server.count("") == 0 && r.said().contains("Open the app"));
+    r.store_settings(Some(vec![1; 16_384]));
+    r.rounds(&mut n, 1);
+    assert!(r.gitea_server.count("") == 0 && r.told("problem") == "settings");
+    r.store_settings(settings);
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["set-up"]);
+    assert_eq!(r.told("problem"), Value::Null);
+}
+
+#[test]
+fn the_relay_is_gone() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("", 502, "", None);
+    let (relay, gitea) = (r.relay_server.count(""), r.gitea_server.count(""));
+    r.rounds(&mut n, 60);
+    assert!(r.relay_server.count("") - relay < 12 && r.gitea_server.count("") == gitea && !r.is_healthy());
+    r.accept();
+    r.rounds(&mut n, 16);
+    assert!(r.is_healthy() && r.said().contains("Works again."));
+}
+
+/// Whoever controls the relay could put back an older choice.
+#[test]
+fn ignores_replayed_settings() {
+    let mut r = Rig::new();
+    let old = r.relay().settings.clone();
+    r.choose(|c| c.reasons.extend([("ready".into(), switched(false))]));
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.store_settings(old);
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 3);
+    assert_eq!(r.arrived(), ["set-up"]);
+    assert_eq!(r.told("settings"), 2);
+    // Not after a restart either.
+    let mut again = r.notifier();
+    r.rounds(&mut again, 3);
+    assert_eq!(r.arrived(), nothing());
+    assert_eq!(r.told("problem"), "settings");
+}
+
+// MARK: Two notifiers
+
+#[test]
+fn another_one_has_to_be_accepted_first() {
+    let mut r = Rig::new();
+    r.choose_with(Some(vec![9; 32]), |_| {});
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["new-sender"]);
+    assert!(r.states() == 1 && !r.is_healthy());
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 59);
+    // It must not cover up what the other one says.
+    assert_eq!(r.arrived(), nothing());
+    assert_eq!(r.states(), 1);
+    r.rounds(&mut n, 2);
+    assert_eq!(r.states(), 2);
+    let own = json::bytes32(&r.senders()[0]).unwrap();
+    r.choose_with(Some(own.into()), |_| {});
+    r.rounds(&mut n, 1);
+    // What still applies comes now.
+    assert_eq!(r.arrived(), ["set-up", "ready a/b#1"]);
+    assert!(r.is_healthy() && r.states() == 3);
+    let all = r.senders();
+    assert!(all.iter().all(|s| *s == all[0]));
+}
+
+/// It sends nothing until someone agrees. "Running." would be a lie.
+#[test]
+fn does_not_claim_to_run_before_it_was_accepted() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.choose_with(Some(vec![7; 32]), |_| {});
+    r.rounds(&mut n, 10);
+    assert!(r.said().contains("Another notifier already uses this setup code.") && !r.said().contains("Running."));
+}
+
+// MARK: The state for the app
+
+#[test]
+fn reports_every_quarter_of_an_hour() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.gitea().repo("a/b").labels = Some(vec!["bug".into(), "big".into()]);
+    r.rounds(&mut n, 1);
+    assert_eq!((r.told("account"), r.told("version"), r.told("problem"), r.told("settings")), (json!("leo"), json!("1.2.3"), Value::Null, json!(1)));
+    assert_eq!(r.told("at"), r.now.unix());
+    let c = r.told("catalog");
+    assert_eq!(c["labels"], json!(["big", "bug"]));
+    assert_eq!(c["reasons"].as_array().unwrap().iter().map(|r| r["key"].clone()).collect::<Vec<_>>(), ["ready", "red", "new"]);
+    r.rounds(&mut n, 14);
+    assert_eq!(r.states(), 1);
+    r.rounds(&mut n, 1);
+    assert_eq!(r.states(), 2);
+}
+
+#[test]
+fn leaves_out_labels_that_do_not_fit() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.gitea().repo("a/b").labels = Some((0..2000).map(|i| format!("label-number-{i}")).collect());
+    r.rounds(&mut n, 1);
+    let c = r.told("catalog");
+    let labels = c["labels"].as_array().unwrap().len();
+    assert!(labels > 300 && labels < 2000 && c["reasons"].as_array().unwrap().len() == 3);
+}
+
+// MARK: Gitea
+
+#[test]
+fn a_token_that_no_longer_works() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.arrived();
+    let account = r.gitea().tokens.remove("good").unwrap();
+    r.gitea().tokens.insert("new".into(), account);
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["access"]);
+    assert!(r.told("problem") == "token" && !r.is_healthy());
+    let before = r.gitea_server.count("");
+    r.rounds(&mut n, 60);
+    // Only one notification, and hardly any requests: Some servers lock out whoever keeps trying.
+    assert_eq!(r.arrived(), nothing());
+    assert!(r.gitea_server.count("") - before <= 5);
+    r.set_pulls(pulls(1..=1));
+    r.write("gitea-token", "new");
+    r.rounds(&mut n, 1);
+    assert!(r.told("problem") == Value::Null && r.is_healthy());
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["ready a/b#1"]);
+    // The next time it says so again.
+    r.gitea().tokens.clear();
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["access"]);
+}
+
+#[test]
+fn a_token_that_does_not_fit() {
+    for (scopes, problem) in [(vec!["all"], "too-many-scopes"), (vec!["read:issue"], "missing-scopes"), (vec!["read:issue", "read:repository", "public-only"], "public-only")] {
+        let mut r = Rig::new();
+        let mut n = r.notifier();
+        r.gitea().scopes = scopes;
+        r.rounds(&mut n, 1);
+        assert_eq!(r.arrived(), ["access"]);
+        assert!(r.told("problem") == problem && !r.is_healthy(), "{problem}: {}", r.told("problem"));
+        // Not a single look with it.
+        assert_eq!(r.gitea_server.count(""), r.gitea_server.count("/api/v1/token"));
+    }
+}
+
+/// It would be refused again every minute, and nobody would find out.
+#[test]
+fn app_the_relay_does_not_know() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.refuse("/v1/notification", 409, "unknown_app", None);
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 2);
+    assert!(r.said().contains("A notification could not be sent, and it would not work later either."));
+    let before = r.relay_server.count("/v1/notification");
+    r.rounds(&mut n, 3);
+    assert_eq!(r.relay_server.count("/v1/notification"), before);
+}
+
+#[test]
+fn missing_and_empty_files() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    let requests = |r: &Rig| (r.gitea_server.count(""), r.relay_server.count(""));
+    fs::remove_file(r.folder.join("secrets/setup-code")).unwrap();
+    r.rounds(&mut n, 1);
+    assert_eq!(requests(&r), (0, 0));
+    assert!(r.said().contains("secrets/setup-code is missing") && !r.is_healthy());
+    r.write("setup-code", "lgtm-notifier://1/abc");
+    r.rounds(&mut n, 1);
+    assert_eq!(requests(&r), (0, 0));
+    assert!(r.said().contains("does not hold a complete setup code"));
+    r.write("setup-code", &r.code());
+    r.write("gitea-token", " \n");
+    r.now = r.now + 60.0;
+    // Someone is about to paste it, so it does not wait the whole minute.
+    assert_eq!(n.round(r.now) - r.now, 10.0);
+    assert_eq!(requests(&r).0, 0);
+    assert!(r.told("problem") == "token" && r.said().contains("secrets/gitea-token is empty"));
+    r.write("gitea-token", "good");
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["access", "set-up"]);
+    assert!(r.is_healthy());
+}
+
+#[test]
+fn gives_gitea_a_break() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.gitea().down = Some(reply(503, ""));
+    r.rounds(&mut n, 1);
+    let before = r.gitea_server.count("/repos/search");
+    // The look that fails still knows the list from before. From then on each one starts with it again.
+    assert!(before == 1 && r.told("problem") == "gitea" && r.is_healthy());
+    r.rounds(&mut n, 60);
+    assert!(r.gitea_server.count("/repos/search") - before == 5 && !r.is_healthy());
+    assert_eq!(r.arrived(), ["set-up"]);
+    r.gitea().down = None;
+    r.rounds(&mut n, 16);
+    assert!(r.is_healthy());
+}
+
+#[test]
+fn waits_as_long_as_gitea_wants() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.gitea().down = Some(reply(429, "").with("Retry-After", 3600));
+    r.rounds(&mut n, 1);
+    let before = r.gitea_server.count("");
+    r.gitea().down = None;
+    r.rounds(&mut n, 59);
+    assert_eq!(r.gitea_server.count(""), before);
+    r.rounds(&mut n, 1);
+    assert!(r.gitea_server.count("") > before && r.is_healthy());
+}
+
+/// Someone else sees other pull requests. Those are not new.
+#[test]
+fn another_account() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.arrived();
+    r.gitea().tokens.insert("mira".into(), (6, "mira"));
+    r.write("gitea-token", "mira");
+    // Only just opened, so its age does not give away that it is not news.
+    let mut new = pull(3);
+    new["created_at"] = json!(r.now.text());
+    r.gitea().repos.insert("a/c".into(), repo(vec![new]));
+    r.rounds(&mut n, 3);
+    assert_eq!(r.arrived(), nothing());
+    assert_eq!(r.told("account"), "mira");
+}
+
+#[test]
+fn another_setup_code() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.relay().phone = Phone::new();
+    r.choose(|_| {});
+    r.write("setup-code", &r.code());
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 2);
+    // A new beginning, also for the relay: the two codes cannot be linked by a key.
+    assert_eq!(r.arrived(), ["set-up", "set-up"]);
+    let all = r.senders();
+    assert_ne!(all.first(), all.last());
+}
+
+// MARK: Files and log
+
+#[test]
+fn a_broken_state_file_is_no_flood() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.arrived();
+    fs::write(r.folder.join("state/state.json"), "{").unwrap();
+    r.set_pulls(pulls(1..=3));
+    let mut again = r.notifier();
+    r.rounds(&mut again, 3);
+    assert_eq!(r.arrived(), ["set-up"]);
+}
+
+/// Otherwise it would send the same again and again after every restart.
+#[test]
+fn sends_nothing_if_it_cannot_remember() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    fs::remove_dir(r.folder.join("state")).unwrap();
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), nothing());
+    assert!(r.said().contains("cannot write to its state folder") && !r.is_healthy());
+    fs::create_dir(r.folder.join("state")).unwrap();
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["set-up"]);
+    assert!(r.is_healthy());
+    assert_eq!(fs::metadata(r.folder.join("state/state.json")).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn the_log_reveals_nothing() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    *r.gitea() = fake::Gitea::new([("private/name", repo(pulls(1..=1)))]);
+    r.rounds(&mut n, 1);
+    r.gitea().repo("private/name").pulls = pulls(1..=2);
+    r.rounds(&mut n, 12);
+    r.gitea().down = Some(reply(0, ""));
+    r.rounds(&mut n, 3);
+    r.gitea().down = None;
+    r.gitea().tokens.clear();
+    r.rounds(&mut n, 20);
+    r.refuse("", 410, "unknown_address", None);
+    r.rounds(&mut n, 2);
+    assert!(r.arrived().contains(&"ready private/name#2".to_owned()));
+    let (said, address) = (r.said(), r.relay().phone.address.text());
+    for secret in ["good", "private", "name#", "fix: t", "localhost", &address, address.trim_start_matches("pra_"), &r.code()] {
+        assert!(!said.contains(secret), "the log contains something it must not");
+    }
+    // Someone reads this in a terminal.
+    assert!(said.lines().count() < 20, "{said}");
+}
+
+/// Says it once, and again every hour.
+#[test]
+fn does_not_repeat_itself() {
+    let mut r = Rig::new();
+    let mut n = r.notifier();
+    r.write("gitea-token", "");
+    r.rounds(&mut n, 60);
+    let count = |r: &Rig| r.said().matches("PROBLEM: secrets/gitea-token is empty.").count();
+    assert_eq!(count(&r), 1);
+    r.rounds(&mut n, 1);
+    assert_eq!(count(&r), 2);
+}
+
+/// The internal address counts only for Gitea, and the token goes nowhere else.
+#[test]
+fn uses_the_internal_address() {
+    let mut r = Rig::new();
+    let world = r.gitea.clone();
+    let inside = answering(None, move |q| world.lock().unwrap().answer(q));
+    let c = Config { internal_address: Some(format!("http://localhost:{}", inside.port)), ..r.config() };
+    let mut n = Notifier::new(c, trusting(&AUTHORITY.0), |_| None, Rc::new(|_| {}), "1", Duration::ZERO);
+    r.rounds(&mut n, 1);
+    assert_eq!(r.arrived(), ["set-up"]);
+    assert!(inside.count("") > 0 && r.gitea_server.count("") == 0);
+}
+
+/// Without `CA_FILE`, and with a certificate for another name.
+#[test]
+fn a_certificate_that_does_not_fit() {
+    let mut r = Rig::new();
+    let mut n = Notifier::new(r.config(), Authorities::usual(), |_| None, Rc::new(|_| {}), "1", Duration::ZERO);
+    r.rounds(&mut n, 1);
+    assert!(r.relay_server.count("") == 0 && r.gitea_server.count("") == 0);
+    let old = certificate("localhost", false, Some(false), net::VALID, Some(&AUTHORITY.0));
+    let world = r.gitea.clone();
+    r.gitea_server = answering(Some(&old), move |q| world.lock().unwrap().answer(q));
+    r.write("setup-code", &r.code());
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    assert!(r.said().contains("subject alternative name") && r.told("problem") == "gitea" && r.gitea_server.count("") == 0);
+}
+
+// MARK: Messages
+
+fn repo_file(path: &str) -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)).unwrap()
+}
+fn access_errors() -> [AccessError; 7] {
+    use AccessError::*;
+    [InvalidAddress, Rejected, TooManyScopes, MissingScopes, PublicOnly, TooOld("1.26".into()), NotGitea]
+}
+
+/// The README explains every line that needs an explanation.
+#[test]
+fn the_readme_knows_every_problem() {
+    let (readme, reason) = (repo_file("README.md"), || "x".to_owned());
+    let mut all: Vec<Problem> = access_errors().into_iter().map(Problem::Access).collect();
+    all.extend([
+        Problem::BadSetting { name: "X", expected: "y" },
+        Problem::MissingFile(SecretFile::Token),
+        Problem::EmptyFile(SecretFile::SetupCode),
+        Problem::UnreadableFile(SecretFile::SetupCode),
+        Problem::BadSetupCode,
+        Problem::BadToken,
+        Problem::BadCertificates("x"),
+        Problem::StateFolder,
+        Problem::GiteaUnreachable(reason()),
+        Problem::GiteaCertificate,
+        Problem::GiteaWrongName,
+        Problem::RelayUnreachable,
+        Problem::RelayBlocked,
+        Problem::SettingsMissing,
+        Problem::SettingsUnreadable,
+        Problem::SettingsTooNew,
+    ]);
+    let table: Vec<&str> = readme.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('`').skip(1).step_by(2)).collect();
+    for text in all.iter().map(Problem::text) {
+        // "…" stands for the part that differs.
+        assert!(table.iter().any(|entry| entry.split('…').all(|part| text.contains(part.trim()))), "the README does not mention: {text}");
+    }
+}
+
+/// Every message says what to do and fits what the app shows.
+#[test]
+fn every_access_error_has_a_word() {
+    assert!(access_errors().into_iter().map(Problem::Access).all(|p| p.trouble().is_some() && !p.text().is_empty()));
+    let text = Problem::Access(AccessError::TooOld("1.26\n<b>x".into())).text();
+    assert!(!text.contains('\n') && !text.contains('<'));
+}
+
+/// Until the image starts this notifier. None of the old tests may get lost on the way.
+#[test]
+fn every_test_of_the_swift_notifier_has_a_counterpart() {
+    let elsewhere = [
+        // Against the finished image, with a real Gitea.
+        ("with_a_real_gitea", "tools/end-to-end/run.sh", "gitea-probe"),
+        ("reads_files_from_other_versions", "notifier/src/memory.rs", "fn a_damaged_part_leaves_the_others()"),
+        ("adds_the_own_one_to_the_usual_ones", "notifier/src/authorities.rs", "fn says_what_is_wrong()"),
+        ("rejects_the_wrong_file", "notifier/src/authorities.rs", "fn says_what_is_wrong()"),
+        ("defaults", "notifier/src/config.rs", "fn defaults()"),
+        ("values", "notifier/src/config.rs", "fn values()"),
+        ("rejects", "notifier/src/config.rs", "fn rejects()"),
+    ];
+    let (swift, own) = (repo_file("Tests/LGTMCoreTests/NotifierTests.swift"), repo_file("notifier/tests/notifier.rs"));
+    let mut count = 0;
+    let mut is_test = false;
+    for line in swift.lines() {
+        is_test |= line.trim_start().starts_with("@Test");
+        let Some((_, rest)) = line.split_once("func ").filter(|_| is_test) else { continue };
+        is_test = false;
+        count += 1;
+        let name: String = rest.split('(').next().unwrap().chars().flat_map(|c| if c.is_uppercase() { vec!['_', c.to_ascii_lowercase()] } else { vec![c] }).collect();
+        let is_here = own.contains(&format!("fn {name}()"));
+        let is_there = elsewhere.iter().find(|(n, ..)| *n == name).is_some_and(|(_, file, what)| repo_file(file).contains(what));
+        assert!(is_here || is_there, "no counterpart for {name}");
+    }
+    assert_eq!(count, 41);
+}

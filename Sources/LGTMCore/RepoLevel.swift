@@ -40,8 +40,6 @@ public struct RepoLevels: Codable, Equatable, Sendable {
     func chosen(_ repo: String) -> RepoLevel? { levels[repo] }
     var chosenLevels: [String: RepoLevel] { levels }
     var chosenRepos: Set<String> { Set(levels.keys) }
-    /// Without a choice, what the app is for counts: merging. Where the user may not do that, only their own concerns them.
-    func level(_ repo: String, canMerge: Bool?) -> RepoLevel { levels[repo] ?? (canMerge == false ? .mine : .all) }
     public func isHidden(_ repo: String) -> Bool { levels[repo] == .hidden }
     public mutating func set(_ repo: String, _ s: RepoLevel) { levels[repo] = s }
 

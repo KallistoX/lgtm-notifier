@@ -1,0 +1,20 @@
+# `cargo deny check` in CI: no package with a known hole, and only licenses that go together with the AGPL.
+[graph]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+[advisories]
+yanked = "deny"
+# A package nobody looks after any more is no hole. Only for what we use ourselves.
+unmaintained = "workspace"
+
+[licenses]
+allow = ["AGPL-3.0-only", "Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "MIT", "Unicode-3.0"]
+unused-allowed-license = "deny"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

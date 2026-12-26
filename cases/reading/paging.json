@@ -1,0 +1,150 @@
+{
+  "about": "Lists in several pages, broken answers and outages",
+  "common": {
+    "bodies": {
+      "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "state": "open", "draft": false, "mergeable": true, "labels": [], "user": {"login": "ann"}, "head": {"sha": "h1", "ref": "topic"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "a/b"}}},
+      "hit": {"id": 1, "number": 1, "title": "fix: a title", "body": null, "state": "open", "repository": {"full_name": "a/b"}},
+      "repo": {"id": 1, "full_name": "a/b", "open_pr_counter": 1, "permissions": {"admin": true, "push": true}},
+      "green": {"id": 1, "context": "ci", "status": "success", "description": null},
+      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": false, "status_check_contexts": [], "user_can_merge": true, "commit": {"id": "m1"}}
+    },
+    "usual": [
+      {"get": "issues/search?created=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []},
+      {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}},
+      {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+      {"get": "a/b/pulls?state=open", "body": ["@pull"]},
+      {"get": "a/b/branch_protections", "body": []},
+      {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}
+    ]
+  },
+  "cases": [
+    {"name": "the usual requests",
+     "looks": [
+       {"answers": [],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the second page counts as well",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 2},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 2, "context": "lint", "status": "failure", "description": null}]}, "total": 2}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "red": true}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "without a total it reads until a page is empty",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": null},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 2, "context": "ci", "status": "pending", "description": null}]}, "total": null},
+                    {"get": "a/b/commits/h1/status?page=3", "body": {"statuses": []}, "total": null}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the list grew while paging, one entry comes twice",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 2},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": ["@green", {"id": 2, "context": "ci", "status": "success", "description": null}]}, "total": 3}],
+        "expect": {"error": "incomplete"}}
+     ]},
+    {"name": "the list got shorter while paging, so it starts over",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 3},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}]}, "total": 2},
+                    {"get": "a/b/commits/h1/status", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "ci", "status": "failure", "description": null}]}, "total": 2}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "red": true}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the list does not settle",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 3},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}]}, "total": 2},
+                    {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 3},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}]}, "total": 2},
+                    {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 3},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}]}, "total": 2}],
+        "expect": {"error": "incomplete"}}
+     ]},
+    {"name": "fewer checks than Gitea counts",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 2},
+                    {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": []}, "total": 2}],
+        "expect": {"error": "incomplete"}}
+     ]},
+    {"name": "a list without an end",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": null, "always": true}],
+        "expect": {"error": "tooLarge"}}
+     ]},
+    {"name": "no checks are null",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": null}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the search finds null",
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "text": "null"}],
+        "expect": {"pulls": {}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the list of repositories is null",
+     "looks": [
+       {"answers": [{"get": "issues/search?created=true&state=open&type=pulls", "text": "null"},
+                    {"get": "search?sort=alpha&uid=7", "body": {"data": null}}],
+        "expect": {"pulls": {}, "completeRepos": [], "mergeableRepos": []}}
+     ]},
+    {"name": "the list of pull requests is null",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "text": "null"}],
+        "expect": {"pulls": {}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "an answer that is no JSON",
+     "looks": [
+       {"answers": [{"get": "a/b/commits/h1/status", "text": "<html>"}],
+        "expect": {"error": "unreadable"}}
+     ]},
+    {"name": "a field is missing",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"number": 1}]}],
+        "expect": {"error": "unreadable"}}
+     ]},
+    {"name": "one pull request of two does not arrive",
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 2, "repository": {"full_name": "a/b"}}]},
+                    {"get": "a/b/pulls?state=open", "body": ["@pull", {"@": "pull", "number": 2, "head": {"sha": "h2", "ref": "t"}}]},
+                    {"get": "a/b/commits/h2/status", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "notLoaded": ["a/b#2"]}}
+     ]},
+    {"name": "one repository of two does not arrive",
+     "usual": [{"get": "issues/search?created=true&state=open&type=pulls", "body": []}, {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []}, {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []}, {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []}, {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}}, {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]}, {"get": "a/b/pulls?state=open", "body": ["@pull"]}, {"get": "a/b/branch_protections", "body": []}, {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}, {"get": "a/c/branch_protections", "body": []}],
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 1, "repository": {"full_name": "a/c"}}]},
+                    {"get": "a/c/pulls?state=open", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "notLoaded": ["a/c"]}}
+     ]},
+    {"name": "one owner of two does not arrive",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "x/c"}]}},
+                    {"get": "issues/search?owner=x&state=open&type=pulls", "status": 502}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b", "x/c"], "notLoaded": ["x"]}}
+     ]},
+    {"name": "what concerns the user does not arrive",
+     "looks": [
+       {"answers": [{"get": "issues/search?review_requested=true&state=open&type=pulls", "status": 500}],
+        "expect": {"error": "http 500"}}
+     ]},
+    {"name": "no connection",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "failure": true}],
+        "expect": {"error": "network"}}
+     ]},
+    {"name": "the token no longer works",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "status": 401}],
+        "expect": {"error": "http 401"}}
+     ]},
+    {"name": "without an account it asks for no repositories",
+     "account": 0,
+     "looks": [
+       {"answers": [],
+        "expect": {"error": "signInAgain"}}
+     ]}
+  ]
+}

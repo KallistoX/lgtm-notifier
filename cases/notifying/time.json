@@ -1,0 +1,71 @@
+{
+  "about": "Delays and fresh commits",
+  "common": {
+    "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-22T12:00:00Z", "updated_at": "2026-12-22T12:00:00Z", "state": "open", "draft": false, "mergeable": true, "merged": false, "labels": [], "user": {"login": "ann"}, "head": {"sha": "s1", "ref": "topic"}, "base": {"ref": "main"}},
+    "bodies": {
+      "green": {"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}]},
+      "red": {"checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}]},
+      "running": {"checks": [{"id": 1, "context": "ci", "status": "pending", "description": null}]}
+    }
+  },
+  "cases": [
+    {"name": "a fresh commit waits for its checks",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"lookAgain": 20}},
+       {"after": 19, "pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"lookAgain": 1}},
+       {"after": 1, "pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s3", "ref": "topic"}}}], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": [{"@": "running", "change": {"head": {"sha": "s3", "ref": "topic"}}}], "expect": {}}
+     ]},
+    {"name": "a delay of five minutes",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": true, "delay": 5}}}, "pulls": ["@green"], "expect": {"lookAgain": 300}},
+       {"after": 299, "pulls": ["@green"], "expect": {"lookAgain": 1}},
+       {"after": 1, "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "no longer true when the delay is over",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": true, "delay": 5}}}, "pulls": ["@green"], "expect": {"lookAgain": 300}},
+       {"pulls": ["@running"], "expect": {}},
+       {"after": 600, "pulls": ["@green"], "expect": {"lookAgain": 300}},
+       {"after": 600, "expect": {}}
+     ]},
+    {"name": "turned off and on again during the delay",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": true, "delay": 5}}}, "pulls": ["@green"], "expect": {"lookAgain": 300}},
+       {"settings": {"reasons": {"ready": {"isOn": false, "delay": 5}}}, "pulls": ["@green"], "expect": {}},
+       {"after": 600, "settings": {"reasons": {"ready": {"isOn": true, "delay": 5}}}, "pulls": ["@green"], "expect": {}},
+       {"after": 600, "pulls": ["@green"], "expect": {}}
+     ]},
+    {"name": "comes back until the relay has it",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "answer": "none", "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": ["@green"], "answer": "none", "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": ["@green"], "expect": {}}
+     ]},
+    {"name": "nobody wants it any more, and a late answer about an old commit",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "answer": "dropped", "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": ["@green"], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"lookAgain": 20}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "answer": "none", "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s3", "ref": "topic"}}}], "earlier": "accepted", "expect": {"lookAgain": 20}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s3", "ref": "topic"}}}], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "several wait, the first one counts",
+     "settings": {"reasons": {"ready": {"isOn": true, "delay": 15}, "red": {"isOn": true, "delay": 5}}},
+     "looks": [
+       {"pulls": ["@running", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"pulls": ["@green", {"@": "red", "change": {"number": 2}}], "expect": {"lookAgain": 300}},
+       {"after": 300, "pulls": ["@green", {"@": "red", "change": {"number": 2}}], "expect": {"due": ["red a/b#2"], "lookAgain": 600}}
+     ]}
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "about": "What was there before is not reported",
+  "common": {
+    "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-22T12:00:00Z", "updated_at": "2026-12-22T12:00:00Z", "state": "open", "draft": false, "mergeable": true, "merged": false, "labels": [], "user": {"login": "ann"}, "head": {"sha": "s1", "ref": "topic"}, "base": {"ref": "main"}},
+    "bodies": {
+      "green": {"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}]},
+      "red": {"checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}]},
+      "running": {"checks": [{"id": 1, "context": "ci", "status": "pending", "description": null}]}
+    }
+  },
+  "cases": [
+    {"name": "everything is known at the first look",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": ["@green", {"@": "red", "change": {"number": 2}}, {"@": "running", "change": {"number": 3}}], "expect": {}},
+       {"pulls": ["@green", {"@": "red", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}], "expect": {"due": ["ready a/b#3"]}}
+     ]},
+    {"name": "notifications off and on again",
+     "looks": [
+       {"pulls": ["@running", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"off": true, "pulls": ["@green", {"@": "running", "change": {"number": 2}}], "expect": {"remembered": []}},
+       {"pulls": ["@green", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"pulls": ["@green", {"@": "green", "change": {"number": 2}}], "expect": {"due": ["ready a/b#2"]}}
+     ]},
+    {"name": "another reason turned on",
+     "looks": [
+       {"pulls": ["@red", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"settings": {"reasons": {"new": {"isOn": true}, "red": {"isOn": true}}}, "pulls": ["@red", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"pulls": ["@red", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"pulls": ["@red", {"@": "red", "change": {"number": 2}}], "expect": {"due": ["red a/b#2"]}}
+     ]},
+    {"name": "labels in the settings",
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"labels": [{"name": "x"}]}}, {"@": "running", "change": {"number": 2}}, {"@": "running", "change": {"number": 3}}], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": true, "labels": {"kind": "only", "labels": ["x"]}}}}, "pulls": [{"@": "green", "change": {"labels": [{"name": "x"}]}}, {"@": "green", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "change": {"labels": [{"name": "x"}]}}, {"@": "green", "change": {"number": 2, "labels": [{"name": "x"}]}}, {"@": "green", "change": {"number": 3}}], "expect": {"due": ["ready a/b#2"]}},
+       {"settings": {"reasons": {"ready": {"isOn": true}}}, "pulls": [{"@": "green", "change": {"labels": [{"name": "x"}]}}, {"@": "green", "change": {"number": 2, "labels": [{"name": "x"}]}}, {"@": "green", "change": {"number": 3}}], "expect": {}}
+     ]},
+    {"name": "a hidden repository shown again",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"settings": {"repoLevels": {"a/b": "hidden"}}, "completeRepos": [], "mergeableRepos": ["a/b"], "expect": {"remembered": ["a/b#1"]}},
+       {"settings": {"reasons": {"new": {"isOn": true}, "red": {"isOn": true}, "ready": {"isOn": true}}, "repoLevels": {"a/b": "all"}}, "pulls": ["@green", {"@": "red", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}, {"@": "running", "change": {"number": 3}}], "expect": {}},
+       {"pulls": ["@green", {"@": "red", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}, {"@": "green", "change": {"number": 3}}], "expect": {"due": ["ready a/b#3"]}}
+     ]},
+    {"name": "hidden, but with notifications",
+     "looks": [
+       {"expect": {}},
+       {"settings": {"repoLevels": {"a/b": "hidden"}}, "completeRepos": [], "mergeableRepos": ["a/b"], "expect": {}},
+       {"settings": {"evenIfHidden": ["a/b"], "repoLevels": {"a/b": "hidden"}}, "pulls": ["@green", {"@": "running", "change": {"number": 2}}], "expect": {}},
+       {"pulls": ["@green", {"@": "green", "change": {"number": 2}}], "expect": {"due": ["ready a/b#2"]}},
+       {"settings": {"repoLevels": {"a/b": "hidden"}}, "pulls": [{"@": "running", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {}}
+     ]},
+    {"name": "from what concerns me to everything and back",
+     "looks": [
+       {"expect": {}},
+       {"settings": {"reasons": {"red": {"isOn": true}, "ready": {"isOn": true}, "new": {"isOn": true}}, "repoLevels": {"a/b": "mine"}}, "leftOut": ["a/b#2", "a/b#3"], "pulls": ["@running"], "expect": {"due": ["new a/b#1"]}},
+       {"leftOut": ["a/b#2", "a/b#3"], "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
+       {"settings": {"reasons": {"red": {"isOn": true}, "new": {"isOn": true}, "ready": {"isOn": true}}, "repoLevels": {"a/b": "all"}}, "pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "running", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"due": ["new a/b#4"]}},
+       {"pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"due": ["ready a/b#3"]}},
+       {"settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}, "repoLevels": {"a/b": "mine"}}, "leftOut": ["a/b#2", "a/b#3", "a/b#4"], "pulls": ["@green"], "expect": {"remembered": ["a/b#1", "a/b#2", "a/b#3", "a/b#4"]}},
+       {"settings": {"reasons": {"ready": {"isOn": true}, "red": {"isOn": true}, "new": {"isOn": true}}, "repoLevels": {"a/b": "all"}}, "pulls": ["@green", {"@": "red", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {}}
+     ]},
+    {"name": "an old pull request concerns me now",
+     "looks": [
+       {"expect": {}},
+       {"leftOut": ["a/b#1"], "mergeableRepos": [], "expect": {}},
+       {"mergeableRepos": [], "pulls": ["@green"], "expect": {"lookAgain": 20}},
+       {"mergeableRepos": [], "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "another repository",
+     "looks": [
+       {"expect": {}},
+       {"settings": {"reasons": {"red": {"isOn": true}, "ready": {"isOn": true}, "new": {"isOn": true}}}, "completeRepos": ["a/b", "c/d"], "pulls": [{"@": "green", "repo": "c/d"}], "expect": {}},
+       {"completeRepos": ["a/b", "c/d", "e/f"], "pulls": [{"@": "green", "repo": "c/d"}, {"@": "running", "repo": "e/f", "change": {"created_at": "2026-12-23T12:01:40Z"}}], "expect": {"due": ["new e/f#1"]}}
+     ]},
+    {"name": "everything of a repository, and one gets ready at that moment",
+     "looks": [
+       {"expect": {}},
+       {"settings": {"repoLevels": {"a/b": "mine"}}, "pulls": ["@running"], "expect": {}},
+       {"settings": {"repoLevels": {"a/b": "all"}}, "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "only loaded because someone looks at it",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"onRequest": ["a/b#1"], "pulls": ["@green"], "expect": {}}
+     ]},
+    {"name": "every label except one, and no labels at all",
+     "settings": {"reasons": {"ready": {"isOn": true, "labels": {"kind": "except", "labels": ["x"]}}}},
+     "looks": [
+       {"pulls": ["@running", {"@": "running", "change": {"number": 2, "labels": null}}, {"@": "running", "change": {"number": 3}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"labels": [{"name": "x"}]}}, {"@": "green", "change": {"number": 2, "labels": null}}, {"@": "green", "change": {"number": 3, "labels": [{"name": "y"}]}}], "expect": {"due": ["ready a/b#2", "ready a/b#3"]}},
+       {"settings": {"reasons": {"ready": {"isOn": true, "labels": {"kind": "except", "labels": ["x"], "unlabeled": true}}}}, "pulls": [{"@": "green", "change": {"number": 4}}], "expect": {}}
+     ]},
+    {"name": "several labels, in another order and written in another way",
+     "settings": {"reasons": {"ready": {"isOn": true, "labels": {"kind": "only", "labels": ["größer"]}}}, "automaticLabels": ["auto"]},
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"labels": [{"name": "x"}, {"name": "gro\u0308\u00dfer"}]}}, {"@": "green", "change": {"number": 2, "labels": [{"name": "x"}, {"name": "b"}]}}], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": true}}}, "pulls": [{"@": "green", "change": {"labels": [{"name": "gr\u00f6\u00dfer"}, {"name": "x"}]}}, {"@": "green", "change": {"number": 2, "labels": [{"name": "b"}, {"name": "x"}]}}], "expect": {"due": ["ready a/b#1"]}}
+     ]}
+  ]
+}

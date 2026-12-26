@@ -1,0 +1,123 @@
+{
+  "about": "Which repositories and pull requests",
+  "common": {
+    "bodies": {
+      "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "state": "open", "draft": false, "mergeable": true, "labels": [], "user": {"login": "ann"}, "head": {"sha": "h1", "ref": "topic"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "a/b"}}},
+      "hit": {"id": 1, "number": 1, "title": "fix: a title", "body": null, "state": "open", "repository": {"full_name": "a/b"}},
+      "repo": {"id": 1, "full_name": "a/b", "open_pr_counter": 1, "permissions": {"admin": true, "push": true}},
+      "green": {"id": 1, "context": "ci", "status": "success", "description": null},
+      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": false, "status_check_contexts": [], "user_can_merge": true, "commit": {"id": "m1"}}
+    },
+    "usual": [
+      {"get": "issues/search?created=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []},
+      {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}},
+      {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+      {"get": "a/b/pulls?state=open", "body": ["@pull"]},
+      {"get": "a/b/branch_protections", "body": []},
+      {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}
+    ]
+  },
+  "cases": [
+    {"name": "a repository without open pull requests is not asked",
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "body": []}],
+        "expect": {"pulls": {}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "two owners, in one repository",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "x/c"}]}},
+                    {"get": "issues/search?owner=x&state=open&type=pulls", "body": []}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "x/c"], "mergeableRepos": ["a/b", "x/c"]}}
+     ]},
+    {"name": "another repository of the same owner that is not the user's",
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 1, "repository": {"full_name": "a/public"}}]}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the same repository twice in the list",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/b", "permissions": null}]}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the server does not say what the user may do",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": [{"@": "repo", "id": 1, "full_name": "a/b", "permissions": null}]}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "push is enough",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": [{"@": "repo", "id": 1, "full_name": "a/b", "permissions": {"admin": false, "push": true}}]}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "may not merge: only what concerns the user",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": [{"@": "repo", "id": 1, "full_name": "a/b", "permissions": {"admin": false, "push": false}, "open_pr_counter": 2}]}},
+                    {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": ["@hit"]},
+                    {"get": "a/b/pulls/1", "body": "@pull"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": [], "mergeableRepos": [], "readOnlyRepos": ["a/b"]}}
+     ]},
+    {"name": "may not merge, the counter is missing",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": [{"@": "repo", "id": 1, "full_name": "a/b", "permissions": {"admin": null, "push": false}, "open_pr_counter": null}]}}],
+        "expect": {"pulls": {}, "completeRepos": [], "mergeableRepos": []}}
+     ]},
+    {"name": "may not merge, but chose everything",
+     "levels": {"a/b": "all"},
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": [{"@": "repo", "id": 1, "full_name": "a/b", "permissions": {"admin": false, "push": false}}]}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": []}}
+     ]},
+    {"name": "only what concerns the user, by choice",
+     "levels": {"a/b": "mine"},
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 2, "repository": {"full_name": "a/b"}}]},
+                    {"get": "issues/search?assigned=true&state=open&type=pulls", "body": ["@hit"]},
+                    {"get": "a/b/pulls/1", "body": "@pull"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "leftOut": ["a/b#2"]}}
+     ]},
+    {"name": "hidden",
+     "levels": {"a/b": "hidden"},
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "issues/search?assigned=true&state=open&type=pulls", "body": ["@hit"]}],
+        "expect": {"pulls": {}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "leftOut": ["a/b#1"]}}
+     ]},
+    {"name": "concerns the user in a repository they do not belong to",
+     "looks": [
+       {"answers": [{"get": "issues/search?created=true&state=open&type=pulls", "body": [{"@": "hit", "id": 9, "number": 5, "repository": {"full_name": "c/d"}}]},
+                    {"get": "c/d/pulls/5", "body": {"@": "pull", "number": 5, "head": {"sha": "h5", "ref": "t"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "c/d"}}}},
+                    {"get": "c/d/branch_protections", "body": []},
+                    {"get": "c/d/commits/h5/status", "body": {"statuses": ["@green"]}}],
+        "expect": {"pulls": {"a/b#1": {}, "c/d#5": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "readOnlyRepos": ["c/d"]}}
+     ]},
+    {"name": "everything from a repository of others",
+     "levels": {"c/d": "all"},
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=c&state=open&type=pulls", "body": [{"@": "hit", "id": 9, "number": 5, "repository": {"full_name": "c/d"}}]},
+                    {"get": "c/d/pulls?state=open", "body": [{"@": "pull", "number": 5, "head": {"sha": "h5", "ref": "t"}}]},
+                    {"get": "c/d/branch_protections", "body": []},
+                    {"get": "c/d/commits/h5/status", "body": {"statuses": ["@green"]}}],
+        "expect": {"pulls": {"a/b#1": {}, "c/d#5": {}}, "completeRepos": ["a/b", "c/d"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the other owner no longer exists",
+     "levels": {"c/d": "all"},
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=c&state=open&type=pulls", "status": 400}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "c/d"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the same answer for an own one is an error",
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "status": 400}],
+        "expect": {"error": "http 400"}}
+     ]},
+    {"name": "a repository without an owner is not searched, that would mean everything",
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "/odd"}]}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["/odd", "a/b"], "mergeableRepos": ["/odd", "a/b"]}}
+     ]}
+  ]
+}

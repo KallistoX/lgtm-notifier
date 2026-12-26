@@ -4,7 +4,7 @@ set -euo pipefail
 build=$HOME/build
 # Whoever changes the packages has to build the image again.
 cmp /repo/Package.resolved "$build/Package.resolved"
-cp -r /repo/Package.swift /repo/README.md /repo/Sources /repo/Tests "$build/"
+cp -r /repo/Package.swift /repo/README.md /repo/Sources /repo/Tests /repo/cases "$build/"
 cd "$build"
 gitea --version
 result=0

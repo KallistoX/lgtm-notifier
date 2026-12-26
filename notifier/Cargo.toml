@@ -1,0 +1,46 @@
+[package]
+name = "lgtm-notifier"
+# The real version is in ../Sources/LGTMNotifier/Version.swift, see build.rs. Releasing looks for exactly one place that holds it.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[dependencies]
+base64 = "0.23"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast"] }
+getrandom = "0.4"
+hkdf = "0.13"
+# Only what the messages use. The default brings post-quantum methods along that the app does not know.
+hpke = { version = "0.15", default-features = false, features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"] }
+# Not rustls: that refuses the self-signed certificate of a server that `openssl req -x509` makes, and many run their Gitea with one.
+openssl = { version = "0.10", features = ["vendored"] }
+serde = { version = "1", features = ["derive"] }
+# Without `float_roundtrip`, a time read from the memory can be off by the last digit.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+# To end when asked to: the first process in a container only gets the signals it asks for.
+signal-hook = { version = "0.4", default-features = false }
+# Swift takes both ways to write "é" for the same.
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+# Without https, see tls.rs. Its interface for that may change with a minor version, then this does not compile.
+ureq = { version = "3", default-features = false, features = ["gzip", "socks-proxy"] }
+webpki-root-certs = "1"
+
+[dev-dependencies]
+flate2 = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

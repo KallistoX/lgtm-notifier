@@ -21,17 +21,6 @@ public struct Subject: Hashable, Sendable {
     public init(repo: String, number: Int, title: String, checks: ChecksSummary? = nil) {
         self.repo = repo; self.number = number; self.title = title; self.checks = checks
     }
-
-    init(_ reason: Reason, for v: Pull) {
-        // If the pull request updates several things, naming one of them would be misleading.
-        let bump = v.bumps.count == 1 ? v.bumps.first : nil
-        let checks: ChecksSummary? = switch (reason, v.reason) {
-        case (.ready, .ready): v.checks.isEmpty ? .noChecks : v.checks.contains { $0.state == .green } ? .green : .allSkipped
-        case (.red, .red): v.redChecks.count == 1 ? .checkFailed(v.redChecks[0].name) : .checksFailed(v.redChecks.count)
-        default: nil
-        }
-        self.init(repo: v.repo, number: v.pr.number, title: bump.map { "\($0.name) \($0.from) → \($0.to)" } ?? v.pr.shortTitle, checks: checks)
-    }
 }
 
 /// What a notification says, for each level of detail only as much as it may reveal. The app words the sentences.
@@ -53,14 +42,6 @@ public enum NotificationText: Hashable, Sendable {
     }
 
     public init(_ reason: Reason, for v: Pull, detail: NotificationDetail) { self.init(reason, Subject(reason, for: v), detail: detail) }
-}
-
-public extension Pull {
-    /// "Ready" means: The button to merge is there in the app.
-    var reason: Reason? {
-        if obstacle == nil { return .ready }
-        return pr.isOpen && !redChecks.isEmpty ? .red : nil
-    }
 }
 
 /// "owner/repo" -> "repo"

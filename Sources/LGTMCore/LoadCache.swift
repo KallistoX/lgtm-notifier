@@ -60,3 +60,16 @@ actor LoadCache {
         lists[repo] = List(loaded: .now, pulls: pulls, settled: earlier.map { !$0.changed && $0.targets == new.targets } ?? false)
     }
 }
+
+/// Branch protection per repository, kept for a while. Only for the notifier, which loads every minute.
+actor RuleCache {
+    private let maxAge: TimeInterval
+    private var stored: [String: (at: Date, rules: [String: BranchProtection])] = [:]
+    init(maxAge: TimeInterval) { self.maxAge = maxAge }
+    private func recent(_ repo: String) -> [String: BranchProtection]? { stored[repo].flatMap { $0.at > .now - maxAge ? $0.rules : nil } }
+    func has(_ repo: String) -> Bool { recent(repo) != nil }
+    /// `nil` if even one is missing.
+    func rules(_ repo: String, _ targets: Set<String>) -> [String: BranchProtection]? { recent(repo).flatMap { targets.isSubset(of: $0.keys) ? $0 : nil } }
+    /// Unreadable ones are not part of `rules`, so they are missing here as well.
+    func store(_ repo: String, _ rules: [String: BranchProtection]) { stored[repo] = (.now, rules) }
+}

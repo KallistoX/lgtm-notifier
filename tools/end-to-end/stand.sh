@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs in the container of the Gitea probe: Gitea, the app and the person who uses both.
+# Runs in the container of the Gitea probe: Gitea, the app and the person who uses both. LGTM_RELAYS names one relay for each notifier.
 set -euo pipefail
 build=$HOME/build
 mkdir -p "$HOME/stand"

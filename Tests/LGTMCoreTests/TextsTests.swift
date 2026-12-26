@@ -14,12 +14,14 @@ private let coreExceptions: Set<String> = [
     "Retry-After", "EEE, dd MMM yyyy HH:mm:ss zzz",
     // Labels as Gitea suggests them (NotificationChoice.swift)
     "Kind/Bug", "Kind/Documentation", "Kind/Enhancement", "Kind/Feature", "Kind/Security", "Priority/High", "Priority/Low",
+    // The columns of Renovate's table (GiteaAnswers.swift)
+    "Package", "Change", "Update",
     // Scopes and a field name for Gitea
     "read:repository read:issue openid", "Do",
 ]
 
-/// Errors only the notifier gets to see. It writes its own messages.
-private let notifierErrors: Set<String> = ["AccessError"]
+/// Errors the app never shows. The notifier writes its own messages, and `CaseFile` only talks to tests.
+private let notifierErrors: Set<String> = ["AccessError", "Problem", "Unreadable"]
 
 /// Reads the source text of the package.
 @Suite struct TextsTests {
@@ -46,7 +48,8 @@ private let notifierErrors: Set<String> = ["AccessError"]
         for (name, q) in try files("Sources/LGTMCore") {
             #expect(TextCheck.dependsOnLanguage(q) == [], "\(name): recognizing must not depend on the language of the iPhone")
             // The only things in there are what the app recognizes foreign texts by.
-            guard !name.hasSuffix("/ForeignText.swift") else { continue }
+            // `CaseFile` only talks to tests.
+            guard !["/ForeignText.swift", "/CaseFile.swift"].contains(where: name.hasSuffix) else { continue }
             for k in TextCheck.core(q, exceptions: coreExceptions) {
                 Issue.record("\(name):\(k.line) \"\(k.text)\" looks like text for display. Such texts belong in the app")
             }

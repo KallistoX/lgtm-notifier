@@ -1,0 +1,92 @@
+{
+  "about": "Ready, red and new",
+  "common": {
+    "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-22T12:00:00Z", "updated_at": "2026-12-22T12:00:00Z", "state": "open", "draft": false, "mergeable": true, "merged": false, "labels": [], "user": {"login": "ann"}, "head": {"sha": "s1", "ref": "topic"}, "base": {"ref": "main"}},
+    "bodies": {
+      "green": {"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}]},
+      "red": {"checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}]},
+      "running": {"checks": [{"id": 1, "context": "ci", "status": "pending", "description": null}]}
+    }
+  },
+  "cases": [
+    {"name": "ready exactly once, a new commit counts again",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": ["@green"], "expect": {}},
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "expect": {}},
+       {"pulls": [{"@": "running", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "red and green again",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": ["@red"], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "red and green again, and it was ready at the first look",
+     "looks": [
+       {"pulls": ["@green"], "expect": {}},
+       {"pulls": ["@red"], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "red once for each commit",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"settings": {"reasons": {"red": {"isOn": true}}}, "pulls": ["@running"], "expect": {}},
+       {"pulls": ["@red"], "expect": {"due": ["red a/b#1"]}},
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@red"], "expect": {}},
+       {"pulls": [{"@": "red", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"due": ["red a/b#1"]}}
+     ]},
+    {"name": "new once for each pull request",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"settings": {"reasons": {"new": {"isOn": true}}}, "pulls": ["@running"], "expect": {}},
+       {"pulls": ["@running", {"@": "running", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {"due": ["new a/b#2"]}},
+       {"pulls": ["@running", {"@": "running", "change": {"number": 2, "head": {"sha": "s2", "ref": "topic"}, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {}}
+     ]},
+    {"name": "without a choice only ready",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@red", {"@": "running", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": false}}}, "pulls": ["@green"], "expect": {}}
+     ]},
+    {"name": "merged automatically, until the label is gone",
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"labels": [{"name": "auto"}]}}], "expect": {}},
+       {"settings": {"automaticLabels": ["auto"]}, "pulls": [{"@": "running", "change": {"labels": [{"name": "auto"}]}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"labels": [{"name": "auto"}]}}], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "the label no longer means automatic",
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"labels": [{"name": "auto"}]}}, {"@": "running", "change": {"number": 2, "labels": [{"name": "auto"}]}}], "expect": {}},
+       {"settings": {"automaticLabels": ["auto"]}, "pulls": [{"@": "green", "change": {"labels": [{"name": "auto"}]}}, {"@": "running", "change": {"number": 2, "labels": [{"name": "auto"}]}}], "expect": {}},
+       {"settings": {}, "pulls": [{"@": "green", "change": {"labels": [{"name": "auto"}]}}, {"@": "running", "change": {"number": 2, "labels": [{"name": "auto"}]}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"labels": [{"name": "auto"}]}}, {"@": "green", "change": {"number": 2, "labels": [{"name": "auto"}]}}], "expect": {"due": ["ready a/b#2"]}}
+     ]},
+    {"name": "rules that cannot be read right now",
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": [{"@": "green", "rules": null}], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "rules": null}], "expect": {}},
+       {"pulls": ["@green"], "expect": {}},
+       {"settings": {"reasons": {"ready": {"isOn": true, "delay": 5}}}, "pulls": [{"@": "running", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"lookAgain": 300}},
+       {"after": 200, "pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}, "rules": null}], "expect": {}},
+       {"after": 100, "pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"due": ["ready a/b#1"]}},
+       {"settings": {"reasons": {"ready": {"isOn": true}}}, "pulls": [{"@": "red", "change": {"head": {"sha": "s2", "ref": "topic"}}, "rules": null}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "a draft becomes ready",
+     "looks": [
+       {"pulls": [{"@": "green", "change": {"draft": true}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"draft": true}}], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]}
+  ]
+}

@@ -1,7 +1,7 @@
 import Foundation
 
 /// How the app recognizes text from elsewhere. None of this is ever translated, even if it looks like a sentence: It has to be exactly what the other
-/// service writes. It is compared without any language rules.
+/// service writes. It is compared without any language rules. What the rules go by is in `Rules/GiteaAnswers.swift`.
 enum ForeignText {
     /// Texts that Gitea always sends in English (28.4.0). To keep it that way, `HTTPClient` always asks for English.
     enum Gitea {
@@ -12,14 +12,6 @@ enum ForeignText {
         /// How Gitea says that the token lacks a scope. After it come the scopes the token has, in Gitea's own order (28.0 to 28.5).
         static let scopeMissing = "token does not have at least one of required scope(s)", scopes = ", token scope="
     }
-
-    /// The state of a check.
-    enum Status {
-        static let success = "success", failure = "failure", error = "error", skipped = "skipped", pending = "pending", warning = "warning"
-    }
-
-    /// What someone says in a review.
-    enum Review { static let approved = "APPROVED", changesRequested = "REQUEST_CHANGES" }
 
     /// State and result of a run and its steps.
     enum Run {
@@ -43,11 +35,8 @@ enum ForeignText {
         static let giteaApp = "Gitea App", gitCredentialOAuth = "git-credential-oauth"
     }
 
-    /// Renovate: its check for the minimum release age and the table in its pull requests.
-    enum Renovate {
-        static let minimumAge = "not met minimum release age"
-        static let package = "Package", change = "Change", kind = "Update", majorUpdate = "major"
-    }
+    /// Renovate: its check for the minimum release age. The table in its pull requests is in `Rules/GiteaAnswers.swift`.
+    enum Renovate { static let minimumAge = "not met minimum release age", majorUpdate = "major" }
 
     /// In the text of a pull request, without "non-breaking" and "no breaking".
     static let breaking = #"(?<!non-)(?<!non )(?<!no )\bbreaking\b"#

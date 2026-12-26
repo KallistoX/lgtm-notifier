@@ -182,12 +182,3 @@ extension ReadAccess: CustomStringConvertible, CustomDebugStringConvertible, Cus
     public nonisolated var debugDescription: String { description }
     public nonisolated var customMirror: Mirror { Mirror(self, children: []) }
 }
-
-extension RepoLevels {
-    /// What to load so that hidden repositories with notifications arrive as well.
-    func showing(_ hidden: Set<String>) -> Self {
-        var s = self
-        for r in hidden where s.isHidden(r) { s.set(r, .all) }
-        return s
-    }
-}

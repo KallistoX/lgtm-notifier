@@ -1,0 +1,123 @@
+//! A small Gitea with several repositories. Pages like the real one and names the total in the header.
+#![allow(dead_code)]
+
+use crate::net::{Reply, Request, reply};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub fn pull(n: i64) -> Value {
+    json!({"number": n, "title": format!("fix: t{n}"), "body": null, "html_url": format!("https://git.test/{n}"), "created_at": "2026-12-20T10:00:00+01:00",
+        "updated_at": "2026-12-20T10:00:00+01:00", "mergeable": true, "labels": null, "user": {"login": "a"},
+        "head": {"sha": format!("s{n}"), "ref": "b"}, "base": {"ref": "main"}})
+}
+pub fn pulls(n: std::ops::RangeInclusive<i64>) -> Vec<Value> {
+    n.map(pull).collect()
+}
+pub fn check(status: &str) -> Value {
+    json!([{"id": 1, "context": "ci", "status": status, "description": null}])
+}
+
+#[derive(Clone)]
+pub struct Repo {
+    pub pulls: Vec<Value>,
+    pub checks: Value,
+    /// What the search for changes finds.
+    pub changed: Vec<Value>,
+    pub labels: Option<Vec<String>>,
+    /// If the path ends like this, this comes back.
+    pub broken: Vec<(&'static str, Reply)>,
+}
+pub fn repo(pulls: Vec<Value>) -> Repo {
+    Repo { pulls, checks: check("success"), changed: vec![], labels: None, broken: vec![] }
+}
+
+pub struct Gitea {
+    pub repos: BTreeMap<String, Repo>,
+    /// The account behind each token.
+    pub tokens: BTreeMap<String, (i64, &'static str)>,
+    pub scopes: Vec<&'static str>,
+    /// The answer to everything.
+    pub down: Option<Reply>,
+    /// The server's clock.
+    pub time: Option<&'static str>,
+}
+impl Gitea {
+    pub fn new(repos: impl IntoIterator<Item = (&'static str, Repo)>) -> Self {
+        Self {
+            repos: repos.into_iter().map(|(n, r)| (n.into(), r)).collect(),
+            tokens: BTreeMap::from([("good".into(), (5, "leo"))]),
+            scopes: vec!["read:issue", "read:repository"],
+            down: None,
+            time: None,
+        }
+    }
+    pub fn repo(&mut self, name: &str) -> &mut Repo {
+        self.repos.get_mut(name).unwrap()
+    }
+
+    pub fn answer(&self, r: &Request) -> Reply {
+        let a = self.down.clone().unwrap_or_else(|| self.usual(r));
+        self.time.map_or(a.clone(), |t| a.with("Date", t))
+    }
+    fn usual(&self, r: &Request) -> Reply {
+        let token = r.header("Authorization").and_then(|a| a.strip_prefix("token "));
+        let Some((id, login)) = token.and_then(|t| self.tokens.get(t)).filter(|_| r.method == "GET") else { return reply(401, "") };
+        let path = r.path.strip_prefix("/api/v1/").unwrap();
+        if path == "token" {
+            return reply(200, json!({"id": 9, "scopes": self.scopes, "user": {"id": id, "login": login}}).to_string());
+        }
+        let path = path.strip_prefix("repos/").unwrap();
+        match path {
+            "search" => {
+                // Without a number above zero, all repositories of the server would come back.
+                assert_eq!(r.value("uid"), Some(id.to_string().as_str()));
+                page(r, self.repos.keys().enumerate().map(|(i, name)| json!({"id": i + 1, "full_name": name})).collect(), |p| json!({"ok": true, "data": p}))
+            }
+            "issues/search" => self.search(r),
+            _ => {
+                let (name, rest) = path.match_indices('/').nth(1).map_or((path, ""), |(i, _)| (&path[..i], &path[i + 1..]));
+                self.repos.get(name).map_or(reply(404, ""), |repo| repo.answer(r, rest))
+            }
+        }
+    }
+    fn search(&self, r: &Request) -> Reply {
+        let only_changes = r.value("since").is_some();
+        assert_eq!((r.value("type"), r.value("state")), (Some("pulls"), Some(if only_changes { "all" } else { "open" })));
+        // Nothing here concerns the user directly.
+        let Some(owner) = r.value("owner") else {
+            assert!(r.query.iter().any(|(_, v)| v == "true"));
+            return page(r, vec![], Value::Array);
+        };
+        let mut hits = vec![];
+        for (i, (name, repo)) in self.repos.iter().enumerate().filter(|(_, (n, _))| n.starts_with(&format!("{owner}/"))) {
+            for p in if only_changes { &repo.changed } else { &repo.pulls } {
+                let id = (i as i64 + 1) * 1000 + p["number"].as_i64().unwrap();
+                hits.push(json!({"id": id, "number": p["number"], "repository": {"full_name": name}, "state": p.get("state").unwrap_or(&json!("open"))}));
+            }
+        }
+        page(r, hits, Value::Array)
+    }
+}
+impl Repo {
+    fn answer(&self, r: &Request, path: &str) -> Reply {
+        if let Some((_, a)) = self.broken.iter().find(|(end, _)| r.path.ends_with(end)) {
+            return a.clone();
+        }
+        match path.split('/').collect::<Vec<_>>()[..] {
+            ["pulls"] => page(r, self.pulls.clone(), Value::Array),
+            ["pulls", n] => self.pulls.iter().find(|p| p["number"].as_i64() == n.parse().ok()).map_or(reply(404, ""), |p| reply(200, p.to_string())),
+            ["commits", _, "status"] => page(r, self.checks.as_array().unwrap().clone(), |p| json!({"state": "success", "statuses": p})),
+            ["branch_protections"] => reply(200, json!([{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["ci"]}]).to_string()),
+            ["labels"] => match &self.labels {
+                Some(l) => page(r, l.iter().enumerate().map(|(i, name)| json!({"id": i + 1, "name": name})).collect(), Value::Array),
+                None => reply(404, ""),
+            },
+            _ => reply(404, ""),
+        }
+    }
+}
+fn page(r: &Request, all: Vec<Value>, envelope: impl Fn(Vec<Value>) -> Value) -> Reply {
+    let number = |name| r.value(name).unwrap().parse::<usize>().unwrap();
+    let part = all.iter().skip((number("page") - 1) * number("limit")).take(number("limit")).cloned().collect();
+    reply(200, envelope(part).to_string()).with("X-Total-Count", all.len())
+}

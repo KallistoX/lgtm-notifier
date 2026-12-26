@@ -6,8 +6,10 @@ import FoundationNetworking
 /// The one way to the network. Follows no redirect, because that would receive the token or code as well.
 struct HTTPClient: Sendable {
     static let sizeLimit = 8 << 20
-    private let owner: Owner
-    var session: URLSession { owner.session }
+    private let owner: Owner?
+    var session: URLSession? { owner?.session }
+    /// Instead of a network. Only for `CaseFile`.
+    private let prepared: (@Sendable (URLRequest) async throws -> (HTTPURLResponse, Data))?
 
     /// A `URLSession` holds on to its delegate until someone ends it. Running requests may still finish.
     ///
@@ -29,9 +31,13 @@ struct HTTPClient: Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         owner = Owner(URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil))
+        prepared = nil
     }
+    init(prepared: @escaping @Sendable (URLRequest) async throws -> (HTTPURLResponse, Data)) { owner = nil; self.prepared = prepared }
 
     func fetch(_ request: URLRequest) async throws -> (HTTPURLResponse, Data) {
+        if let prepared { return try await prepared(request) }
+        guard let session else { throw FetchError.noResponse }
         var request = request
         // Otherwise iOS sends the language of the iPhone. If Gitea ever translated its texts, the app would no longer recognize them.
         request.setValue("en", forHTTPHeaderField: "Accept-Language")

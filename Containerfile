@@ -24,6 +24,65 @@ USER probe
 WORKDIR /home/probe/build
 CMD ["bash", "/repo/tools/gitea-probe/run.sh"]
 
+# The tests of the package. Compiles only what is ours, and without a network: `podman build --format docker --target swift-tests -t lgtm-swift-tests
+# -f Containerfile .` and then `podman run --rm --network none lgtm-swift-tests`
+FROM packages AS swift-tests
+# Encryption takes half of the time and hardly ever changes. Compiled with modules that are empty, it stays in a layer of its own.
+# In an archive that only gets unpacked at the start, because a layer cuts the times of files to whole seconds, and then Swift compiles everything again.
+RUN for t in Sources/LGTMCore Sources/LGTMCrypto Sources/LGTMNotifier Tests/LGTMCoreTests; do echo > "$t/Empty.swift"; done && echo 'print()' > Sources/lgtm-notifier/main.swift \
+    && swift build --build-tests --disable-automatic-resolution && tar --format=posix -cf /compiled.tar .build && rm -r /build/* .build
+COPY . /repo
+# So /build can be in memory.
+CMD ["bash", "-euc", "cp -r /repo/. /build; tar -xf /compiled.tar; swift test --disable-automatic-resolution 2>&1 | tee /tests.out; exit ${PIPESTATUS[0]}"]
+
+# The notifier in Rust, with its tests. It needs a network only to get ready, not to run:
+# `podman build --format docker --target rust-tests -t lgtm-rust-tests -f Containerfile .` and then `podman run --rm --network none lgtm-rust-tests`
+FROM docker.io/library/rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS rust
+
+FROM rust AS rust-tests
+# OpenSSL gets compiled along, that takes make and perl. cargo-deny fetches its list with git.
+RUN apk add --no-cache cargo-deny git make perl && rustup component add clippy rustfmt
+WORKDIR /build/notifier
+ENV CARGO_PROFILE_DEV_DEBUG=0
+COPY notifier/Cargo.toml notifier/Cargo.lock ./
+# The packages hardly ever change. Compiled with a program that does nothing, they stay in a layer of their own.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo test --locked --no-run && cargo clippy --locked --all-targets && rm -r src
+COPY Sources/LGTMNotifier/Version.swift ../Sources/LGTMNotifier/
+COPY Tests/LGTMCoreTests/Samples ../Tests/LGTMCoreTests/Samples/
+COPY cases ../cases/
+COPY tools/drift-check ../tools/drift-check/
+# The table of messages, and which tests of the Swift notifier need a counterpart.
+COPY README.md ../
+COPY Tests/LGTMCoreTests/NotifierTests.swift ../Tests/LGTMCoreTests/
+COPY tools/end-to-end/run.sh ../tools/end-to-end/
+COPY notifier ./
+RUN find src -name '*.rs' -exec touch {} +
+# With what Swift has decided in /comparison, it compares as well.
+CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -e /comparison ]; then ../tools/drift-check/compare.sh /comparison; fi"]
+
+# The image with the notifier in Rust: `podman build --format docker --target rust-image -t lgtm-notifier-rust -f Containerfile .` The one that gets published
+# is the last one in this file, and still starts the one in Swift.
+FROM rust AS rust-build
+RUN apk add --no-cache make perl
+WORKDIR /build/notifier
+COPY notifier/Cargo.toml notifier/Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --locked --release && rm -r src
+COPY Sources/LGTMNotifier/Version.swift ../Sources/LGTMNotifier/
+COPY tools/package-list-rust.pl ../tools/
+COPY notifier ./
+RUN find src -name '*.rs' -exec touch {} + && cargo build --offline --locked --release \
+    && mkdir -p /image/state /image/secrets && chown 65532:65532 /image/state && cp target/release/lgtm-notifier /image/ && ln -s lgtm-notifier /image/lgtm-notifier-rust \
+    && cargo tree --offline --locked --edges normal,build,no-proc-macro --prefix none --format '{p}' > /packages && perl ../tools/package-list-rust.pl < /packages > /image/packages.cdx.json
+
+# The usual certificate authorities are part of the program. The second name is the one it has in the image with both, so whoever starts it there can take
+# this image later without changing anything.
+FROM scratch AS rust-image
+COPY --from=rust-build /image/ /
+USER 65532:65532
+VOLUME /state
+HEALTHCHECK --interval=1m --timeout=10s --start-period=5m --retries=2 CMD ["/lgtm-notifier", "health"]
+ENTRYPOINT ["/lgtm-notifier"]
+
 FROM packages AS build
 # Has to be the same version as the compiler. The checksum is the one on swift.org.
 RUN swift sdk install https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz \
@@ -47,6 +106,9 @@ RUN perl /list/package-list.pl < /list/Package.resolved > /image/packages.cdx.js
 FROM scratch
 # Swift looks at /etc/ssl first. The link there leads nowhere until someone sets CA_FILE, see Certificates.swift.
 COPY --from=build /image/ /
+# The notifier in Rust comes along, but only starts if someone names it as the entrypoint.
+COPY --from=rust-build /image/lgtm-notifier /lgtm-notifier-rust
+COPY --from=rust-build /image/packages.cdx.json /packages-rust.cdx.json
 USER 65532:65532
 VOLUME /state
 HEALTHCHECK --interval=1m --timeout=10s --start-period=5m --retries=2 CMD ["/lgtm-notifier", "health"]

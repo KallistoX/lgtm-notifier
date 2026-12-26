@@ -1,3 +1,5 @@
 .build
 .git
 .swiftpm
+notifier/target
+**/*.profraw

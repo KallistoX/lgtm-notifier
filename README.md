@@ -115,7 +115,7 @@ networks:
 | `There is no Gitea at the address` | Check whether something in front of Gitea answers instead, for example a login page |
 | `The address of Gitea in the setup code does not work` | Create a new setup code in LGTM |
 | `Cannot read from Gitea` | Usually passes on its own. The pauses get longer, up to 15 minutes |
-| `Cannot connect to Gitea securely` | Set `CA_FILE` if you have your own certificate authority |
+| `Cannot connect to Gitea securely` | Set `CA_FILE` if you have your own certificate authority. If the line mentions a `subject alternative name`, the certificate has the name of your Gitea only in the old field `CN`, or is for another name. Create one that lists it: `subjectAltName=DNS:git.example.com` |
 | `CA_FILE does not work` | The line says what is wrong with the file. Restart afterwards |
 | `… has a value that does not work` | Correct it in `compose.yaml` and run `docker compose up -d` |
 | `The notifier cannot write to its state folder` | Check the volume for `/state` |
@@ -178,12 +178,56 @@ podman build --target gitea-probe -t localhost/lgtm-gitea-probe -f Containerfile
 podman run --rm --network none -v "$PWD":/repo:ro localhost/lgtm-gitea-probe
 ```
 
+### The notifier in Rust
+
+The notifier is moving to Rust, so that it needs less memory. The new one is in [`notifier/`](notifier/) and can do everything. The published image has both, and still starts the one in Swift: the other one only runs with `/lgtm-notifier-rust` as the entrypoint. Both read what the other one wrote, see `Tests/LGTMCoreTests/Samples/`, so one can take over from the other and back. Its tests run in a container:
+
+```bash
+podman build --format docker --target rust-tests -t localhost/lgtm-rust-tests -f Containerfile .
+```
+```bash
+podman run --rm --network none localhost/lgtm-rust-tests
+```
+
+And this is its image, for [the whole path](#the-whole-path) below:
+
+```bash
+podman build --format docker --target rust-image -t localhost/lgtm-notifier-rust -f Containerfile .
+```
+
+### The rules
+
+App and notifier have to decide alike when a pull request is ready and when there is a notification. That is in `Sources/LGTMCore/Rules/` for Swift, in `notifier/src/rules/` for Rust, and nowhere else. Whoever changes a rule changes it in both languages, in the same pull request. The CI is red if one of these finds something:
+
+| Check | Red if |
+|---|---|
+| The files in [`cases/`](cases/README.md) | something else comes out in one of the languages, or a case has a field that nobody knows |
+| Random comparison: `ComparisonTests`, `compare.sh` | the two languages disagree about one of 5,000 invented pull requests, 250 sequences over several days or 300 settings. Before a new version it is four times as many. Every word and every number from the rules of both languages is built in. The commit decides which ones get invented, so a run can be repeated |
+| List of fields, part of the comparison and of the cases | a rule asks for a field of Gitea that the invented answers do not have, or for finding pull requests one that no case in `cases/reading/` has |
+| `notifier/tests/sparing.rs` | in one of 100 invented sequences, before a new version 400, loading only what changed finds something else than loading everything |
+| `RuleGuardTests` | a field that decides something is used outside of the rules |
+
+If the comparison finds a difference, it prints it in the form of a case. Decide what is right, fix the other language, and put it into `cases/`. The comparison by hand, after Swift has written down what it decided:
+
+```bash
+COMPARISON_FILE=/tmp/comparison swift test --filter ComparisonTests
+```
+```bash
+podman run --rm --network none -v /tmp/comparison:/comparison:ro localhost/lgtm-rust-tests
+```
+
 ### The whole path
 
-Takes the finished image and the `compose.yaml` from this README, a real Gitea and a stand-in for the relay. From the first start to a notification, then a new container, other settings, and a token that was deleted. It needs the image of the Gitea probe from above:
+Takes the finished image and the `compose.yaml` from this README, a real Gitea and a stand-in for the relay. From the first start to a notification, then a new container, other settings, a token that was deleted, one that may do too little, and whether it only asks for what changed. It needs the image of the Gitea probe from above:
 
 ```bash
 tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe
+```
+
+With a third image, two notifiers run side by side and have to send the same. In between they swap their images and later swap back, each on its own volume. That shows that Swift and Rust can take over from each other. GitHub runs it like this before each version:
+
+```bash
+tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe localhost/lgtm-notifier-rust
 ```
 
 ## Questions, bugs and releases

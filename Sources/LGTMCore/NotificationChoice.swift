@@ -55,11 +55,6 @@ public struct LabelFilter: Codable, Hashable, Sendable {
     }
 
     public var nothingChosen: Bool { labels.isEmpty && !unlabeled }
-
-    func allows(_ given: [String]) -> Bool {
-        let applies = given.isEmpty ? unlabeled : !labels.isDisjoint(with: given)
-        return switch kind { case .all: true; case .only: applies; case .except: !applies }
-    }
 }
 
 /// The settings for one reason.
@@ -109,10 +104,5 @@ public struct NotificationChoice: Hashable, Sendable {
     public mutating func restore(_ data: Data?, server: String) {
         let g = data.flatMap { try? JSONDecoder().decode(Stored.self, from: OlderNames.choice($0)) }.flatMap { $0.server == server ? $0 : nil }
         choices = g?.choices ?? [:]; evenIfHidden = g?.evenIfHidden ?? []
-    }
-
-    public func notifies(_ key: String, repo: String, labels: [String], _ catalog: Catalog, _ levels: RepoLevels) -> Bool {
-        let e = self[key, catalog]
-        return isOn && e.isOn && e.labels.allows(labels) && (!levels.isHidden(repo) || evenIfHidden.contains(repo))
     }
 }

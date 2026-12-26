@@ -1,0 +1,78 @@
+{
+  "about": "Not mergeable: a conflict, or Gitea is still checking",
+  "common": {
+    "bodies": {
+      "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "state": "open", "draft": false, "mergeable": true, "labels": [], "user": {"login": "ann"}, "head": {"sha": "h1", "ref": "topic"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "a/b"}}},
+      "hit": {"id": 1, "number": 1, "title": "fix: a title", "body": null, "state": "open", "repository": {"full_name": "a/b"}},
+      "repo": {"id": 1, "full_name": "a/b", "open_pr_counter": 1, "permissions": {"admin": true, "push": true}},
+      "green": {"id": 1, "context": "ci", "status": "success", "description": null},
+      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": false, "status_check_contexts": [], "user_can_merge": true, "commit": {"id": "m1"}}
+    },
+    "usual": [
+      {"get": "issues/search?created=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []},
+      {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}},
+      {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+      {"get": "a/b/pulls?state=open", "body": ["@pull"]},
+      {"get": "a/b/branch_protections", "body": []},
+      {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}
+    ]
+  },
+  "cases": [
+    {"name": "Gitea was still checking",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}]},
+                    {"get": "a/b/pulls/1", "body": "@pull"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "Gitea needs a moment longer",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}]},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}},
+                    {"get": "a/b/pulls/1", "body": "@pull"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "a real conflict",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}]},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "a real conflict, and the commit of the target branch is unknown",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false, "base": {"ref": "main"}}]},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false, "base": {"ref": "main"}}},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false, "base": {"ref": "main"}}}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "asking again fails",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}]},
+                    {"get": "a/b/pulls/1", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "a draft is not asked about again",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false, "draft": true}]}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "closed in the meantime",
+     "looks": [
+       {"answers": [{"get": "a/b/pulls?state=open", "body": [{"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}]},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false, "state": "closed"}}],
+        "expect": {"pulls": {}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"], "closed": ["a/b#1"]}}
+     ]},
+    {"name": "a single one was only just loaded, so it waits first",
+     "levels": {"a/b": "mine"},
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "issues/search?created=true&state=open&type=pulls", "body": ["@hit"]},
+                    {"get": "a/b/pulls/1", "body": {"@": "pull", "number": 1, "head": {"sha": "h1", "ref": "t"}, "mergeable": false}},
+                    {"get": "a/b/pulls/1", "body": "@pull"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"]}}
+     ]}
+  ]
+}

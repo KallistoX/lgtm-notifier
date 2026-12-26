@@ -195,7 +195,7 @@ extension NetworkTests { @Suite struct JobTests {
         weak var delegate: (any URLSessionDelegate)?
         do {
             let n = HTTPClient(fakeNetwork)
-            delegate = n.session.delegate
+            delegate = n.session?.delegate
             #expect(delegate != nil)
             _ = try await n.fetch(URLRequest(url: URL(string: "https://git.test")!))
         }

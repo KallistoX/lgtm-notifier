@@ -1,0 +1,46 @@
+{
+  "about": "Single pull requests",
+  "common": {
+    "bodies": {
+      "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "state": "open", "draft": false, "mergeable": true, "labels": [], "user": {"login": "ann"}, "head": {"sha": "h1", "ref": "topic"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "a/b"}}},
+      "hit": {"id": 1, "number": 1, "title": "fix: a title", "body": null, "state": "open", "repository": {"full_name": "a/b"}},
+      "repo": {"id": 1, "full_name": "a/b", "open_pr_counter": 1, "permissions": {"admin": true, "push": true}},
+      "green": {"id": 1, "context": "ci", "status": "success", "description": null},
+      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": false, "status_check_contexts": [], "user_can_merge": true, "commit": {"id": "m1"}}
+    },
+    "usual": [
+      {"get": "issues/search?created=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []},
+      {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}},
+      {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+      {"get": "a/b/pulls?state=open", "body": ["@pull"]},
+      {"get": "a/b/branch_protections", "body": []},
+      {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}
+    ]
+  },
+  "cases": [
+    {"name": "two concern the user, one of them is closed by now",
+     "levels": {"a/b": "mine"},
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+                    {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "issues/search?created=true&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 2, "repository": {"full_name": "a/b"}}]},
+                    {"get": "issues/search?assigned=true&state=open&type=pulls", "body": ["@hit"]},
+                    {"get": "a/b/pulls/1", "body": "@pull"},
+                    {"get": "a/b/pulls/2", "body": {"@": "pull", "number": 2, "head": {"sha": "h2", "ref": "t"}, "state": "closed"}}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "closed": ["a/b#2"]}}
+     ]},
+    {"name": "the first of two does not arrive, the second keeps its place",
+     "levels": {"a/b": "mine"},
+     "looks": [
+       {"answers": [{"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo", {"@": "repo", "id": 2, "full_name": "a/c"}]}},
+                    {"get": "issues/search?created=true&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 2, "repository": {"full_name": "a/b"}}]},
+                    {"get": "a/b/pulls/1", "status": 500},
+                    {"get": "a/b/pulls/2", "body": {"@": "pull", "number": 2, "head": {"sha": "h2", "ref": "t"}}},
+                    {"get": "a/b/commits/h2/status", "body": {"statuses": [{"id": 1, "context": "ci", "status": "failure", "description": null}]}}],
+        "expect": {"pulls": {"a/b#2": {"step": "none", "red": true}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "notLoaded": ["a/b#1"]}}
+     ]}
+  ]
+}

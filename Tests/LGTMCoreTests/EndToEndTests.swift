@@ -7,12 +7,13 @@ import Testing
 private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(filePath: $0) }
 
 /// The finished image, set up the way the README says. Only runs in tools/end-to-end, which also starts the containers. This side plays the iPhone and the
-/// person who uses Gitea.
+/// person who uses Gitea. With two notifiers, both have to get through every step, and to send the same.
 @Suite(.enabled(if: stand != nil), .crypto) struct EndToEndTests {
     private struct Arrived: Decodable {
-        struct Message: Decodable { let payload: String; let collapse_id: String }
-        let messages: [Message], states: [Data]
+        struct Message: Decodable { let payload: String; let collapse_id: String; let ttl: Int }
+        let messages: [Message], states: [Data], asked: [String]
     }
+    private static let relays = (ProcessInfo.processInfo.environment["LGTM_RELAYS"] ?? "relay.test").split(separator: " ").map(String.init)
     private struct Failure: Error, CustomStringConvertible { let description: String }
 
     private func control(_ method: String, _ path: String, _ body: Data? = nil) async throws -> Data {
@@ -43,9 +44,9 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
         #expect(try await g.api("POST", "repos/dom/a/contents/y.txt", #"{"content":"eA==","message":"y","branch":"main","new_branch":"c"}"#).0 == 201)
         #expect(try await g.api("POST", "repos/dom/a/pulls", #"{"title":"feat: marmalade","head":"c","base":"main"}"#).0 == 201)
         var token = ""
-        func newToken(_ name: String) async throws {
+        func newToken(_ name: String, _ scopes: String = #""read:repository","read:issue""#) async throws {
             struct Answer: Decodable { let sha1: String }
-            let d = try await g.api("POST", "users/leo/tokens", #"{"name":"\#(name)","scopes":["read:repository","read:issue"]}"#, asUser: "leo").1
+            let d = try await g.api("POST", "users/leo/tokens", #"{"name":"\#(name)","scopes":[\#(scopes)]}"#, asUser: "leo").1
             token = try JSONDecoder().decode(Answer.self, from: d).sha1
             // Pasted, so with a line break.
             try write("gitea-token", token + "\n")
@@ -58,13 +59,15 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
         }
 
         // The app.
-        let keys = PushKeys(), code = keys.code(relay: "relay.test", gitea: "git.test").text
+        let keys = PushKeys(), codes = Self.relays.map { keys.code(relay: $0, gitea: "git.test").text }
+        // The one that the functions below look at.
+        var relay = Self.relays[0]
         func choose(_ number: Int, red: Bool) async throws {
             var a = NotificationChoice()
             a["red", .sample] = ReasonChoice(isOn: red)
             _ = try await control("PUT", "settings", keys.sealed(SenderChoice(a, RepoLevels(server: "git.test"), AutomaticLabels(server: "git.test", labels: [])), number: number))
         }
-        func arrived() async throws -> Arrived { try JSONDecoder().decode(Arrived.self, from: await control("GET", "")) }
+        func arrived() async throws -> Arrived { try JSONDecoder().decode(Arrived.self, from: await control("GET", relay)) }
         func states() async throws -> [SenderState] { try await arrived().states.map { try keys.state($0) } }
         func messages() async throws -> [String] {
             try await arrived().messages.map { m in
@@ -76,33 +79,44 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
                 }
             }
         }
-        /// Up to three looks.
+        /// Up to five looks.
         func wait(_ what: String, _ done: () async throws -> Bool) async throws {
             let began = Date.now
-            for _ in 0..<100 {
-                if try await done() { print("STEP \(what): \(Int(Date.now.timeIntervalSince(began))) s"); return }
-                try await Task.sleep(for: .milliseconds(500))
+            var took: [String] = []
+            for r in Self.relays {
+                relay = r
+                while try await !done() {
+                    if Date.now.timeIntervalSince(began) > 75 {
+                        throw Failure(description: "\(what) did not happen at \(relay). Arrived: \(try await messages()). Log: \(try await host("log"))")
+                    }
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+                took.append("\(Int(Date.now.timeIntervalSince(began)))")
             }
-            throw Failure(description: "\(what) did not happen. Arrived: \(try await messages()). Log: \(try await host("log"))")
+            print("STEP \(what): \(took.joined(separator: " and ")) s")
+        }
+        func healthy(_ expected: String) async throws -> Bool { try await host("health").split(separator: "\n") == Self.relays.map { _ in Substring(expected) } }
+        /// New containers, as after an update, maybe with another image. The volumes stay.
+        func recreate(_ what: String) async throws {
+            var before: [String: Int] = [:]
+            for r in Self.relays { relay = r; before[relay] = try await states().count }
+            _ = try await host("recreate")
+            try await wait(what) { try await states().count > before[relay]! }
         }
 
         try await choose(1, red: false)
         try await newToken("one")
-        try write("setup-code", code + "\n")
+        for (r, code) in zip(Self.relays, codes) { try write("setup-code-\(r)", code + "\n") }
         print("STEP up: \(try await host("up").suffix(200).replacingOccurrences(of: "\n", with: " "))")
         try await wait("1 set up") { try await messages() == ["set-up"] }
         try await wait("2 state") { try await states().last?.account == "leo" }
-        try await wait("3 healthy") { try await host("health") == "healthy" }
+        try await wait("3 healthy") { try await healthy("healthy") }
 
         try await check(1, "success")
         try await wait("4 ready") { try await messages().count > 1 }
-        #expect(try await messages() == ["set-up", "ready dom/a#1 x"])
+        for r in Self.relays { relay = r; #expect(try await messages() == ["set-up", "ready dom/a#1 x"]) }
 
-        // A new container, as after an update. The volume stays.
-        let before = try await states().count
-        _ = try await host("recreate")
-        try await wait("5 recreated") { try await states().count > before }
-        #expect(try await Set(states().map(\.id)).count == 1)
+        try await recreate("5 recreated")
 
         // Another pull request gets merged, so Gitea checks this one again.
         try await check(2, "success")
@@ -117,23 +131,62 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
         // Turning a reason on is no news either.
         try await check(1, "failure")
         try await wait("7 red") { try await messages().last?.hasPrefix("red dom/a#1") == true }
-        #expect(try await messages().filter { !$0.contains("#2") } == ["set-up", "ready dom/a#1 x", "red dom/a#1 x"])
+        // Whether the merged one was ready for a moment depends on when a notifier looked.
+        for r in Self.relays { relay = r; #expect(try await messages().filter { !$0.contains("#2") } == ["set-up", "ready dom/a#1 x", "red dom/a#1 x"]) }
 
         #expect(try await g.api("DELETE", "users/leo/tokens/one", asUser: "leo").0 == 204)
         try await wait("8 token gone") { try await messages().last == "access" }
         // The state goes out right after the notification, so it can arrive a moment later.
         try await wait("8 state says so") { try await states().last?.trouble == .tokenInvalid }
-        try await wait("9 unhealthy") { try await host("health") == "unhealthy" }
+        try await wait("9 unhealthy") { try await healthy("unhealthy") }
+        // And once more, or back. It knows that it has already told about the token.
+        try await recreate("9 recreated")
         let old = token
         try await newToken("two")
         _ = try await host("token")
         try await wait("10 new token") { try await states().last?.trouble == nil }
-        try await wait("11 healthy") { try await host("health") == "healthy" }
+        try await wait("11 healthy") { try await healthy("healthy") }
+        for r in Self.relays {
+            relay = r
+            #expect(try await messages().filter { $0 == "access" }.count == 1)
+            // The app still sees the same notifier.
+            #expect(try await Set(states().map(\.id)).count == 1)
+        }
+        // One that may do too little.
+        try await newToken("three", #""read:issue""#)
+        _ = try await host("token")
+        try await wait("12 too few scopes") { try await states().last?.trouble == .missingScopes }
+        for r in Self.relays { relay = r; #expect(try await messages().last == "access") }
+        try await newToken("four")
+        _ = try await host("token")
+        try await wait("13 enough scopes") { try await states().last?.trouble == nil }
+
+        // By now it only asks for what changed.
+        var known: [String: Int] = [:]
+        for r in Self.relays { relay = r; known[relay] = try await arrived().asked.count }
+        try await wait("14 only changes") { try await arrived().asked.dropFirst(known[relay]!).contains { $0.contains("since=") } }
+        #expect(try await g.api("POST", "repos/dom/a/contents/z.txt", #"{"content":"eA==","message":"z","branch":"main","new_branch":"d"}"#).0 == 201)
+        #expect(try await g.api("POST", "repos/dom/a/pulls", #"{"title":"fix: later","head":"d","base":"main"}"#).0 == 201)
+        try await check(3, "success")
+        try await wait("15 a new one") { try await messages().last?.hasPrefix("ready dom/a#3") == true }
+        for r in Self.relays {
+            relay = r
+            #expect(try await arrived().asked.dropFirst(known[relay]!).filter { $0.contains("/repos/search?") || $0.contains("owner=") && !$0.contains("since=") } == [])
+            #expect(try await !messages().contains("unreadable"))
+        }
+
+        // Everything about the notifications, also what replaces what and until when it counts. Both have the same keys, so it has to be the same.
+        var sent: [[String]] = []
+        for r in Self.relays {
+            relay = r
+            sent.append(try await zip(messages(), arrived().messages).filter { !$0.0.contains("#2") }.map { "\($0) \($1.collapse_id) \($1.ttl)" })
+        }
+        for other in sent.dropFirst() { #expect(other == sent[0]) }
+        print("STEP sent: \(sent[0].count) each, \(sent.count) notifiers")
 
         let log = try await host("log")
         #expect(log.contains("Works again.") && log.contains("Running."))
-        for secret in [old, token, code, keys.secret.address.text, "dom/a", "marmalade"] { #expect(!log.contains(secret)) }
-        #expect(try await !messages().contains("unreadable"))
+        for secret in codes + [old, token, keys.secret.address.text, "dom/a", "marmalade"] { #expect(!log.contains(secret)) }
         print("STEP log: \(log.replacingOccurrences(of: "\n", with: " / "))")
     }
 }

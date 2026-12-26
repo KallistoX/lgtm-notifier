@@ -1,0 +1,129 @@
+{
+  "about": "Rules of the target branch, files and reviews",
+  "common": {
+    "bodies": {
+      "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "state": "open", "draft": false, "mergeable": true, "labels": [], "user": {"login": "ann"}, "head": {"sha": "h1", "ref": "topic"}, "base": {"ref": "main", "sha": "m1", "repo": {"full_name": "a/b"}}},
+      "hit": {"id": 1, "number": 1, "title": "fix: a title", "body": null, "state": "open", "repository": {"full_name": "a/b"}},
+      "repo": {"id": 1, "full_name": "a/b", "open_pr_counter": 1, "permissions": {"admin": true, "push": true}},
+      "green": {"id": 1, "context": "ci", "status": "success", "description": null},
+      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": false, "status_check_contexts": [], "user_can_merge": true, "commit": {"id": "m1"}}
+    },
+    "usual": [
+      {"get": "issues/search?created=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?assigned=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?review_requested=true&state=open&type=pulls", "body": []},
+      {"get": "issues/search?reviewed=true&state=open&type=pulls", "body": []},
+      {"get": "search?sort=alpha&uid=7", "body": {"data": ["@repo"]}},
+      {"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit"]},
+      {"get": "a/b/pulls?state=open", "body": ["@pull"]},
+      {"get": "a/b/branch_protections", "body": []},
+      {"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}}
+    ]
+  },
+  "cases": [
+    {"name": "a check is demanded",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["build"]}]}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the rules are null",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "text": "null"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the rules are not for this user: the branch says the most important part",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "status": 403},
+                    {"get": "a/b/branches/main", "body": {"@": "branch", "required_approvals": 1}},
+                    {"get": "a/b/pulls/1/reviews", "body": []}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "unknown": ["files"]}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "neither the rules nor the branch",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "status": 403},
+                    {"get": "a/b/branches/main", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "unknown": ["rules"]}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "a field of the branch is missing",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "status": 403},
+                    {"get": "a/b/branches/main", "body": {"protected": true}}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "unknown": ["rules"]}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "an outage is not a no: nothing is ready then",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "unknown": ["rules"]}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "not found is not a no either",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "status": 404}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "unknown": ["rules"]}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "a list of who may merge, the user is not on it",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "enable_merge_whitelist": true}]},
+                    {"get": "a/b/branches/main", "body": {"@": "branch", "user_can_merge": false}}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "a list of who may merge, and nobody says whether the user is on it",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "enable_merge_whitelist": true}]},
+                    {"get": "a/b/branches/main", "status": 500}],
+        "expect": {"pulls": {"a/b#1": {"step": "none", "unknown": ["rules"]}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "two target branches, each with its own rule",
+     "looks": [
+       {"answers": [{"get": "issues/search?owner=a&state=open&type=pulls", "body": ["@hit", {"@": "hit", "id": 2, "number": 2, "repository": {"full_name": "a/b"}}]},
+                    {"get": "a/b/pulls?state=open", "body": ["@pull", {"@": "pull", "number": 2, "head": {"sha": "h2", "ref": "t"}, "base": {"ref": "release", "sha": "r1"}}]},
+                    {"get": "a/b/commits/h2/status", "body": {"statuses": ["@green"]}},
+                    {"get": "a/b/branch_protections", "body": [{"rule_name": "release", "enable_status_check": true, "status_check_contexts": ["build"]}]}],
+        "expect": {"pulls": {"a/b#1": {}, "a/b#2": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "protected files, on the second page",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "protected_file_patterns": "*.nix", "block_admin_merge_override": false}]},
+                    {"get": "a/b/pulls/1/files", "body": [{"filename": "a", "status": "changed", "additions": 1, "deletions": 0}], "total": 2},
+                    {"get": "a/b/pulls/1/files?page=2", "body": [{"filename": "flake.nix", "status": "changed", "additions": 1, "deletions": 0}], "total": 2}],
+        "expect": {"pulls": {"a/b#1": {"step": "protected"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the list of files is incomplete",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "protected_file_patterns": "*.nix"}]},
+                    {"get": "a/b/pulls/1/files", "body": [{"filename": "a", "status": "changed", "additions": 1, "deletions": 0}], "total": 2},
+                    {"get": "a/b/pulls/1/files?page=2", "body": [], "total": 2}],
+        "expect": {"error": "incomplete"}}
+     ]},
+    {"name": "the list of files is null",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "protected_file_patterns": "*.nix"}]},
+                    {"get": "a/b/pulls/1/files", "text": "null"}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the approval is there",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "required_approvals": 1}]},
+                    {"get": "a/b/pulls/1/reviews", "body": [{"id": 1, "state": "APPROVED", "official": true, "stale": false, "dismissed": false}]}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "Gitea counts reviews that it does not show",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "required_approvals": 1}]},
+                    {"get": "a/b/pulls/1/reviews", "body": [{"id": 1, "state": "APPROVED", "official": true, "stale": false, "dismissed": false}], "total": 2},
+                    {"get": "a/b/pulls/1/reviews?page=2", "body": [], "total": 2}],
+        "expect": {"pulls": {"a/b#1": {}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the reviews are null",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "required_approvals": 1}]},
+                    {"get": "a/b/pulls/1/reviews", "text": "null"}],
+        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+     ]},
+    {"name": "the reviews do not arrive",
+     "looks": [
+       {"answers": [{"get": "a/b/branch_protections", "body": [{"rule_name": "main", "required_approvals": 1}]},
+                    {"get": "a/b/pulls/1/reviews", "status": 500}],
+        "expect": {"error": "http 500"}}
+     ]}
+  ]
+}
