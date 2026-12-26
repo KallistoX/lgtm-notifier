@@ -1,0 +1,64 @@
+{
+  "einzeln" : {
+    "bereit" : {
+      "an" : false,
+      "labels" : {
+        "art" : "alle",
+        "labels" : [
+
+        ],
+        "ohneLabel" : false
+      },
+      "verzoegerung" : 0
+    },
+    "issue" : {
+      "an" : true,
+      "labels" : {
+        "art" : "alle",
+        "labels" : [
+
+        ],
+        "ohneLabel" : false
+      },
+      "verzoegerung" : 0
+    },
+    "kommentar" : {
+      "an" : true,
+      "labels" : {
+        "art" : "alle",
+        "labels" : [
+
+        ],
+        "ohneLabel" : false
+      },
+      "verzoegerung" : 0
+    },
+    "neu" : {
+      "an" : true,
+      "labels" : {
+        "art" : "ausser",
+        "labels" : [
+          "bot"
+        ],
+        "ohneLabel" : false
+      },
+      "verzoegerung" : 5
+    },
+    "rot" : {
+      "an" : true,
+      "labels" : {
+        "art" : "nur",
+        "labels" : [
+          "alle",
+          "Kind/Bug"
+        ],
+        "ohneLabel" : true
+      },
+      "verzoegerung" : 15
+    }
+  },
+  "server" : "git.example",
+  "trotzdem" : [
+    "example/alle"
+  ]
+}

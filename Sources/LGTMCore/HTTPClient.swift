@@ -1,0 +1,60 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// The one way to the network. Follows no redirect, because that would receive the token or code as well.
+struct HTTPClient: Sendable {
+    static let sizeLimit = 8 << 20
+    private let owner: Owner
+    var session: URLSession { owner.session }
+
+    /// A `URLSession` holds on to its delegate until someone ends it. Running requests may still finish.
+    ///
+    /// On Linux it stays forever. Swift's library there can crash when a session goes away while a connection is still open
+    /// ("_MultiHandle deallocated with non-zero retain count", seen with 6.4.4). So do not create one for every look.
+    private final class Owner: Sendable {
+        let session: URLSession
+        #if os(Linux)
+        init(_ s: URLSession) { session = s; _ = Unmanaged.passRetained(s) }
+        #else
+        init(_ s: URLSession) { session = s }
+        deinit { session.finishTasksAndInvalidate() }
+        #endif
+    }
+
+    init(_ configuration: URLSessionConfiguration, timeout: TimeInterval = 15) {
+        configuration.timeoutIntervalForRequest = timeout
+        // Keep nothing: An old client ID or an old state of the checks would be worse than one more request.
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        owner = Owner(URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil))
+    }
+
+    func fetch(_ request: URLRequest) async throws -> (HTTPURLResponse, Data) {
+        var request = request
+        // Otherwise iOS sends the language of the iPhone. If Gitea ever translated its texts, the app would no longer recognize them.
+        request.setValue("en", forHTTPHeaderField: "Accept-Language")
+        #if os(Linux)
+        // There is no `bytes` on Linux, so the limit only takes effect after loading.
+        let (data, response) = try await session.data(for: request)
+        guard let h = response as? HTTPURLResponse else { throw FetchError.noResponse }
+        guard data.count <= Self.sizeLimit else { throw FetchError.tooLarge }
+        return (h, data)
+        #else
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let h = response as? HTTPURLResponse else { throw FetchError.noResponse }
+        var data = Data()
+        for try await b in bytes {
+            data.append(b)
+            if data.count > Self.sizeLimit { throw FetchError.tooLarge }
+        }
+        return (h, data)
+        #endif
+    }
+}
+
+final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
+                    newRequest: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
+}

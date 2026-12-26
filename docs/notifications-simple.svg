@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 340" role="img" aria-label="lgtm-notifier checks your Gitea and sends encrypted notifications through push-relay and Apple to your iPhone. Your settings travel back to it, encrypted as well.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1f2937"/></marker></defs>
+<style>text{font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#1f2937;text-anchor:middle}.t{font-size:20px;font-weight:700}.s{font-size:16px}.p{fill:none;stroke:#1f2937;stroke-width:2}.d{stroke-dasharray:7 5}.e{fill:none;stroke:#2f9e5b;stroke-width:2}</style>
+<rect width="1100" height="340" rx="16" fill="#fff"/>
+<rect x="20" y="70" width="420" height="180" rx="16" fill="#ecfdf3" stroke="#2f9e5b" stroke-width="2"/>
+<text x="230" y="98" class="s">You run this</text>
+<rect x="40" y="116" width="140" height="110" rx="12" fill="#fff" stroke="#2f9e5b" stroke-width="2"/>
+<text x="110" y="165" class="t">Gitea</text><text x="110" y="190" class="s">pull requests</text>
+<rect x="250" y="116" width="170" height="110" rx="12" fill="#fff" stroke="#2f9e5b" stroke-width="2"/>
+<text x="335" y="165" class="t">lgtm-notifier</text><text x="335" y="190" class="s">checks and notifies</text>
+<rect x="510" y="116" width="160" height="110" rx="12" fill="#fff7e8" stroke="#c98a1b" stroke-width="2"/>
+<text x="590" y="165" class="t">push-relay</text><text x="590" y="190" class="s">our server</text>
+<rect x="730" y="116" width="120" height="110" rx="12" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
+<text x="790" y="165" class="t">Apple</text><text x="790" y="190" class="s">delivers</text>
+<rect x="910" y="116" width="160" height="110" rx="12" fill="#eef4ff" stroke="#3b6fd4" stroke-width="2"/>
+<text x="990" y="165" class="t">iPhone</text><text x="990" y="190" class="s">LGTM</text>
+<path d="M180 171H246" class="p" marker-end="url(#a)"/>
+<path d="M420 171H506" class="p" marker-end="url(#a)"/>
+<path d="M670 171H726" class="p" marker-end="url(#a)"/>
+<path d="M850 171H906" class="p" marker-end="url(#a)"/>
+<path d="M990 116V44H590V112" class="p d" marker-end="url(#a)"/>
+<path d="M550 116V44H335V112" class="p d" marker-end="url(#a)"/>
+<text x="790" y="34" class="s">your settings</text>
+<path d="M335 262V280H990V262" class="e"/>
+<text x="662" y="308" class="s">encrypted all the way: push-relay and Apple cannot read it</text>
+</svg>

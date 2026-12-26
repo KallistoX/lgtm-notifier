@@ -1,0 +1,16 @@
+#!/bin/bash
+# Runs in the container: every test, including the Gitea probe. /repo is this repository, read-only.
+set -euo pipefail
+build=$HOME/build
+# Whoever changes the packages has to build the image again.
+cmp /repo/Package.resolved "$build/Package.resolved"
+cp -r /repo/Package.swift /repo/README.md /repo/Sources /repo/Tests "$build/"
+cd "$build"
+gitea --version
+result=0
+LGTM_GITEA=/usr/local/bin/gitea swift test --disable-automatic-resolution > "$build/log" 2>&1 || result=$?
+grep -E 'error:|recorded an issue|Fatal|Suite ProbeTests|Test run with' "$build/log" | sort -u || true
+[ "$result" = 0 ] || exit "$result"
+# Without the probe, green would be worthless.
+grep -q 'Suite ProbeTests passed' "$build/log"
+grep -q 'withARealGitea() passed' "$build/log"
