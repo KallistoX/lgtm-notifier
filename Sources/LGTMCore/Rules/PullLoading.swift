@@ -109,7 +109,7 @@ extension Gitea {
         return RepoContext(r, s)
     }
 
-    func load(_ s: RepoLevels, including: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview {
+    func load(_ s: RepoLevels, including: Set<Pull.ID>, asking: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview {
         async let own = context(s, age: 0)
         async let concerning: [Hit] = mine("open")
         let (u, mine) = try await (own, concerning)
@@ -142,7 +142,10 @@ extension Gitea {
 
         // What no search lists and what is not in a completely known repository either.
         let named = Set(hits.map { "\($0.repository.fullName)#\($0.number)".lowercased() }), known = Set(completeRepos.map { $0.lowercased() })
-        async let askedFor = gather(wanted.filter { !named.contains($0.key) }.values.sorted().compactMap(Place.init).filter { !known.contains($0.repo.lowercased()) }) { o in
+        func unknown(_ ids: some Sequence<Pull.ID>) -> [Place] {
+            ids.sorted().compactMap(Place.init).filter { !named.contains($0.id.lowercased()) && !known.contains($0.repo.lowercased()) }
+        }
+        async let askedFor = gather(unknown(wanted.values)) { o in
             let v = try await askFor(o)
             if let v { await report(.loaded(v)) }
             return v
@@ -183,9 +186,18 @@ extension Gitea {
             case .failure: missing.append(o.id)
             }
         }
+        // Last, so that the list does not have to share its turns. If an answer is missing, the notification stays, and nobody has to know.
+        let others = Dictionary(asking.map { ($0.lowercased(), $0) }) { a, _ in a }.filter { wanted[$0.key] == nil }
+        for (o, r) in try await gather(unknown(others.values), isOpen) {
+            switch r {
+            case .success(let id?): leftOut.insert(id)
+            case .success(nil): closed.insert(o.id.lowercased())
+            case .failure: break
+            }
+        }
         // If nothing arrived at all, this is an error and not an empty list.
         if pulls.isEmpty, let cause { throw cause }
-        let readOnlyRepos = Set(u.own.values.filter { ($0.openPrCounter ?? 0) > 0 }.map(\.fullName) + hits.map(\.repository.fullName) + pulls.map(\.repo))
+        let readOnlyRepos = Set(u.own.values.filter { ($0.openPrCounter ?? 0) > 0 }.map(\.fullName) + hits.map(\.repository.fullName) + pulls.map(\.repo) + leftOut.map(repoPart))
             .filter(u.isReadOnly)
         return Overview(pulls: pulls, notLoaded: missing, leftOut: leftOut, onRequest: onRequest, readOnlyRepos: readOnlyRepos, completeRepos: completeRepos,
                      mergeableRepos: Set(u.own.keys.filter { u.canMerge($0) != false }), closed: closed)
@@ -203,12 +215,18 @@ extension Gitea {
     }
 
     /// `nil`: no longer open, or the repository no longer exists for the user. Gitea redirects a renamed one, and redirects are never followed here.
+    /// Upper and lower case as in Gitea, not as in the notification.
+    private func ifOpen(_ o: Place, _ fetched: () async throws -> PullRequest) async throws -> (repo: String, PullRequest)? {
+        do {
+            let p = try await fetched()
+            return p.isOpen ? (p.base.repo?.fullName ?? o.repo, p) : nil
+        } catch FetchError.http(let code) where [301, 307, 308, 404].contains(code) { return nil }
+    }
+    private func isOpen(_ o: Place) async throws -> Pull.ID? {
+        try await ifOpen(o) { try await fetch("\(o.repo)/pulls/\(o.number)").0 }.map { "\($0.repo)#\(o.number)" }
+    }
     private func askFor(_ o: Place) async throws -> Pull? {
-        let p: PullRequest
-        do { p = try await pull(o.repo, o.number) } catch FetchError.http(let code) where [301, 307, 308, 404].contains(code) { return nil }
-        guard p.isOpen else { return nil }
-        // Upper and lower case as in Gitea, not as in the notification.
-        let repo = p.base.repo?.fullName ?? o.repo
+        guard let (repo, p) = try await ifOpen(o, { try await pull(o.repo, o.number) }) else { return nil }
         return try await assemble(repo, p, protection(repo, rules(repo), [p])[p.base.ref])
     }
 

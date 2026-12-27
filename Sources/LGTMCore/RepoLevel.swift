@@ -76,6 +76,6 @@ public struct RepoLevels: Codable, Equatable, Sendable {
 }
 
 /// "a/b#3" -> "a/b"
-private func repoPart(_ name: String) -> String { String(name.prefix { $0 != "#" }) }
+func repoPart(_ name: String) -> String { String(name.prefix { $0 != "#" }) }
 /// "a/b" -> "a"
 func ownerPart(_ repo: String) -> String { String(repo.prefix { $0 != "/" }) }

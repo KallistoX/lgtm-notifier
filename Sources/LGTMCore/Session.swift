@@ -98,8 +98,8 @@ public actor Session: PullSource {
         }
     }
 
-    public func load(_ s: RepoLevels, including: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview {
-        try await withGitea { try await $0.load(s, including: including, report: report) }
+    public func load(_ s: RepoLevels, including: Set<Pull.ID>, asking: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview {
+        try await withGitea { try await $0.load(s, including: including, asking: asking, report: report) }
     }
     public func files(_ v: Pull) async throws -> [ChangedFile] { try await withGitea { try await $0.files(v) } }
     public func commits(_ v: Pull) async throws -> [Commit] { try await withGitea { try await $0.commits(v) } }

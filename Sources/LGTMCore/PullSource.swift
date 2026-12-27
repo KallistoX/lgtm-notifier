@@ -7,8 +7,10 @@ import FoundationNetworking
 public typealias ProgressReporter = @Sendable (ProgressEvent) async -> Void
 
 public protocol PullSource: Sendable {
-    /// `including` comes along even if the level of its repository says otherwise: the open pull request and the one from a notification.
-    func load(_ s: RepoLevels, including: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview
+    /// `including` comes along even if the level of its repository says otherwise: the pull request on the screen and the one from a tapped notification.
+    /// `asking`: only whether it is still open, for every notification that is still on the device. That takes one request at most, all of a pull request
+    /// at least three. Then it is in `leftOut` or `closed`, or in neither if that did not work.
+    func load(_ s: RepoLevels, including: Set<Pull.ID>, asking: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview
     /// The list of files of a pull request that `load` delivered without one.
     func files(_ v: Pull) async throws -> [ChangedFile]
     func commits(_ v: Pull) async throws -> [Commit]
@@ -21,11 +23,17 @@ public protocol PullSource: Sendable {
     func mergedPull(_ g: MergedPull) async throws -> Pull
 }
 
+public extension PullSource {
+    func load(_ s: RepoLevels, including: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview {
+        try await load(s, including: including, asking: [], report: report)
+    }
+}
+
 public struct Overview: Sendable {
     public let pulls: [Pull]
     /// What is missing, so that the list does not look complete: "owner", "owner/repo" or "owner/repo#number".
     public let notLoaded: [String]
-    /// Open, but not loaded because of the level of their repository.
+    /// Open, but not loaded because of the level of their repository, or because it was only asked for with `asking`.
     public let leftOut: Set<Pull.ID>
     /// Only among `pulls` because someone wants to see exactly this one. It does not belong in the list.
     public let onRequest: Set<Pull.ID>
@@ -82,7 +90,7 @@ public struct SampleSource: PullSource {
     private static func foreign(_ p: PullRequest) -> Bool { p.user.login.hasSuffix("-bot") }
 
     /// Everything is already there, so there is nothing to report on the way.
-    public func load(_ s: RepoLevels, including: Set<Pull.ID>, report _: @escaping ProgressReporter) async throws -> Overview {
+    public func load(_ s: RepoLevels, including: Set<Pull.ID>, asking _: Set<Pull.ID>, report _: @escaping ProgressReporter) async throws -> Overview {
         let everything = try load()
         let dropped = Set(everything.pulls.filter {
             switch s.level($0.repo, canMerge: true) { case .all: false; case .mine: Self.foreign($0.pr); case .hidden: true }

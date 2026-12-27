@@ -384,6 +384,43 @@ extension NetworkTests { @Suite struct GiteaTests {
         #expect(!paths().contains { $0.hasSuffix("/c/d/pulls/9") })
     }
 
+    /// For a notification that just lies there, one question is enough, and none if a search has answered it already.
+    @Test func onlyAskingWhetherItIsOpen() async throws {
+        let closed = #","state":"closed","merged":true"#
+        // For 3, Gitea would have to check once more whether it can be merged. That does not matter here.
+        let foreign = [prJSON(1), prJSON(2, addition: closed), prJSON(3).replacing(#""mergeable":true"#, with: #""mergeable":false"#), prJSON(4)]
+        install(["Eva/Foreign": .init(prs: foreign, broken: ["pulls/4": 502], foreign: true), "a/b": .init(prs: (1...3).map { prJSON($0) }),
+                 "a/z": .init(prs: []), "c/d": .init(canMerge: true)])
+        let asking: Set = ["eva/foreign#1", "eva/foreign#2", "eva/foreign#3", "eva/foreign#4", "gone/x#5", "A/B#2", "a/b#9", "c/d#1", "c/d#9", "a/../../user#1"]
+        let m = Transcript()
+        let e = try await gitea().load(levels(["a/b": .hidden]), including: [], asking: asking) { await m.take($0) }
+        #expect(e.pulls.map(\.id) == ["c/d#1"] && e.onRequest.isEmpty)
+        #expect(e.leftOut == ["Eva/Foreign#1", "Eva/Foreign#3", "a/b#1", "a/b#2", "a/b#3"])
+        #expect(e.closed == ["eva/foreign#2", "gone/x#5"])
+        // It stays, and next time the app asks again. "Not loaded" would worry someone about something they did not ask for.
+        #expect(e.notLoaded.isEmpty && e.readOnlyRepos == ["Eva/Foreign"])
+        let asked = paths().map { $0.lowercased() }.filter { !$0.hasSuffix("/search") && !$0.contains("/repos/c/d/") && !$0.contains("/repos/a/z/") }
+        #expect(asked.sorted() == [1, 2, 3, 4].map { "/api/v1/repos/eva/foreign/pulls/\($0)" } + ["/api/v1/repos/gone/x/pulls/5"])
+        // The list comes first.
+        #expect(Set(paths().suffix(5).map { $0.lowercased() }) == Set(asked))
+        #expect(await !m.short.contains { $0.contains("Foreign") })
+
+        let from = Date(timeIntervalSince1970: 0)
+        let delivered = asking.compactMap { id -> Delivered? in
+            let p = id.split(separator: "#")
+            return p[0].split(separator: "/").count == 2 ? Delivered(id: id, at: from, target: NotificationTarget(server: "git.test", repo: String(p[0]), number: Int(p[1])!, kind: .pull)) : nil
+        }
+        #expect(Set(e.obsolete(delivered, server: "git.test", loadStarted: from + 1)) == ["eva/foreign#2", "gone/x#5", "a/b#9", "c/d#9"])
+    }
+
+    /// Someone looks at it, so it has to be complete.
+    @Test func lookingAtItCountsMoreThanAsking() async throws {
+        install(["eva/foreign": .init(foreign: true), "c/d": .init(canMerge: true)])
+        let e = try await gitea().load(RepoLevels(server: ""), including: ["eva/foreign#1"], asking: ["Eva/Foreign#1"]) { _ in }
+        #expect(e.pulls.map(\.id).sorted() == ["c/d#1", "eva/foreign#1"] && e.onRequest == ["eva/foreign#1"] && e.leftOut.isEmpty)
+        #expect(paths().count { $0.hasSuffix("/pulls/1") } == 1)
+    }
+
     /// Otherwise a notification could put any path into the address.
     @Test(arguments: ["a/../../user#1", "a#1", "a/b/c#1", "a/b#0", "a/b#-1", "a/b#1/merge", "a/b?x#1", "../b#1", "a/b", ""])
     func malformedIDIsNeverAskedFor(_ id: String) async throws {

@@ -317,6 +317,9 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
         #expect(numbers(e) == [1, 2, 3, 4, 5] && e.leftOut.isEmpty && e.completeRepos.isEmpty && e.readOnlyRepos == ["company/open"] && e.notLoaded.isEmpty)
         e = try await leo.load(s, including: ["company/open#6"])
         #expect(numbers(e) == [1, 2, 3, 4, 5, 6] && e.onRequest == ["company/open#6"])
+        // For a notification it is enough to know whether it is still open. Leo cannot see the other one.
+        e = try await leo.load(s, including: [], asking: ["Company/Open#6", "dom/a#1"]) { _ in }
+        #expect(numbers(e) == [1, 2, 3, 4, 5] && e.leftOut == ["company/open#6"] && e.closed == ["dom/a#1"] && e.notLoaded.isEmpty)
         s.set("company/open", .all)
         #expect(numbers(try await leo.load(s, including: [])) == [1, 2, 3, 4, 5, 6])
         s.set("company/open", .hidden)
@@ -332,6 +335,8 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
             #expect(code == 200)
         }
         s = RepoLevels(server: "")
+        e = try await leo.load(s, including: [], asking: ["company/open#6"]) { _ in }
+        #expect(numbers(e) == [1, 2, 3, 4] && e.leftOut.isEmpty && e.closed == ["company/open#6"])
         var r = MergeHistory()
         try await leo.loadMore(&r, s)
         #expect(r.list.map(\.number) == [5] && s.visible(r.list).count == 1)
