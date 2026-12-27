@@ -5,13 +5,11 @@ import Testing
 /// Technical texts that nobody gets to see. Whatever someone reads belongs in the catalog of the app, not here.
 private let coreExceptions: Set<String> = [
     // Headers
-    "Authorization", "Bearer %@", "Content-Type", "Content-Range", "Accept-Encoding", "Accept-Language", "Range", "Retry-After", "If-None-Match",
+    "Authorization", "Bearer %@", "Content-Type", "Content-Range", "Accept-Encoding", "Accept-Language", "Range", "Retry-After",
     // What the app answers on its port (OAuthApp.swift)
     "HTTP/1.1 ", "404 Not Found", "302 Found", "Location", "Cache-Control", "Connection", "Content-Length",
     // Ends up in logs, so that no token does (SignIn.swift, OAuthApp.swift, Merger.swift)
-    "Tokens", "Attempt", "PortAnswer", "MergeCredential", "ReadAccess",
-    // The request for a break, and the format of a point in time in headers (ReadAccess.swift)
-    "Retry-After", "EEE, dd MMM yyyy HH:mm:ss zzz",
+    "Tokens", "Attempt", "PortAnswer", "MergeCredential",
     // Labels as Gitea suggests them (NotificationChoice.swift)
     "Kind/Bug", "Kind/Documentation", "Kind/Enhancement", "Kind/Feature", "Kind/Security", "Priority/High", "Priority/Low",
     // The columns of Renovate's table (GiteaAnswers.swift)
@@ -20,8 +18,8 @@ private let coreExceptions: Set<String> = [
     "read:repository read:issue openid", "Do",
 ]
 
-/// Errors the app never shows. The notifier writes its own messages, and `CaseFile` only talks to tests.
-private let notifierErrors: Set<String> = ["AccessError", "Problem", "Unreadable"]
+/// Errors the app never shows, because `CaseFile` only talks to tests.
+private let testErrors: Set<String> = ["Problem", "Unreadable"]
 
 /// Reads the source text of the package.
 @Suite struct TextsTests {
@@ -41,7 +39,7 @@ private let notifierErrors: Set<String> = ["AccessError", "Problem", "Unreadable
     /// The app needs a sentence for every error from the core, otherwise it says "Gitea cannot be reached". With `CoreError` the build notices.
     @Test func everyErrorIsACoreError() throws {
         for (name, q) in try files("Sources/LGTMCore") {
-            #expect(TextCheck.ownErrors(q).filter { !notifierErrors.contains($0) } == [], "\(name): errors here are `CoreError`, see CoreError.swift")
+            #expect(TextCheck.ownErrors(q).filter { !testErrors.contains($0) } == [], "\(name): errors here are `CoreError`, see CoreError.swift")
         }
     }
     @Test func theCoreDoesNotSpeak() throws {

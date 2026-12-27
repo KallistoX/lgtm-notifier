@@ -123,14 +123,15 @@ public struct SenderExchange: Sendable {
         return new.number
     }
 
-    /// The first sender that reports is accepted on its own. After that, the settings have to be stored again so that it learns about it.
-    @MainActor public func report(as g: PushSecret) async throws -> SenderReport {
+    /// The first sender that reports is accepted on its own, and so is the one whose QR code was just scanned, see `SenderMemory.scannedMark`. After that,
+    /// the settings have to be stored again so that it learns about it.
+    @MainActor public func report(as g: PushSecret, scanned mark: String? = nil) async throws -> SenderReport {
         let p = try keys(g)
         let d = try await relay.stored(.state, g)
         // Read again: There can be a new setup code by now.
         var now = try keys(g)
         guard let s = try d.map(p.state) else { return .none }
-        if now.sender == nil {
+        if now.sender == nil || now.sender != s.id && mark != nil && s.pairing == mark {
             now.sender = s.id
             try write(now)
         }

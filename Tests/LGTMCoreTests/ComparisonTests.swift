@@ -10,7 +10,7 @@ import Testing
     static let seed = environment["COMPARISON_SEED"] ?? "local"
     /// Before a new version the CI takes 20,000.
     private static let pulls = environment["COMPARISON_PULLS"].map { Int($0)! } ?? 5000
-    private static let sequences = pulls / 20, settings = 300
+    private static let settings = 300
     /// As often as this, everything that can come out has to come out, otherwise the comparison says nothing about it.
     private static let enough = pulls / 200
 
@@ -39,9 +39,7 @@ import Testing
     private static func object(_ d: Data) throws -> [String: Any] { try #require(JSONSerialization.jsonObject(with: d) as? [String: Any]) }
 
     @Test func everythingIsWrittenDownForRust() async throws {
-        async let a = Self.answered("pulls", Self.pulls, by: 500) { $0.pullRequest($1) }
-        async let b = Self.answered("sequences", Self.sequences, by: 25) { $0.sequence($1) }
-        let (pulls, sequences) = try await (a, b)
+        let pulls = try await Self.answered("pulls", Self.pulls, by: 500) { $0.pullRequest($1) }
         var i = try Self.inventor("settings")
         let settings = try (0..<Self.settings).map { _ in
             let s = i.settings()
@@ -55,27 +53,19 @@ import Testing
             for r in Self.results(e) { often[r, default: 0] += 1 }
             for (k, v) in c where Self.roots.contains(k) { Self.present(v, k, &fields) }
         }
-        for d in sequences {
-            for look in try #require(try Self.object(d)["looks"] as? [[String: Any]]) {
-                let e = try #require(look["expect"] as? [String: Any]), due = e["due"] as? [String] ?? []
-                for r in due.isEmpty ? ["nothing is due"] : due.map({ "due: \($0.prefix { $0 != " " })" }) { often[r, default: 0] += 1 }
-                if e["lookAgain"] != nil { often["look again", default: 0] += 1 }
-            }
-        }
         #expect(Set(often.keys) == Self.possible, "Is there something new that can come out?")
         for r in Self.possible.sorted() { #expect(often[r, default: 0] >= Self.enough, "\(r) comes out too rarely") }
         for f in try Self.asked().sorted() { #expect(fields[f, default: 0] >= Self.enough, "The rules ask for \(f), and the invented answers do not have it. That belongs in Inventor.swift") }
         print("COMPARISON seed \(Self.seed):", often.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
         if let file = Self.environment["COMPARISON_FILE"] {
-            try Data((pulls + sequences + settings).joined(separator: Data("\n".utf8))).write(to: URL(filePath: file))
+            try Data((pulls + settings).joined(separator: Data("\n".utf8))).write(to: URL(filePath: file))
         }
     }
 
     // MARK: What came out
 
     private static let possible: Set = ["step merge", "step protected", "step none", "ready", "red", "automatic", "unknown rules", "unknown files", "unreadable", "title of an update", "title of the pull request",
-                                        "checks none", "checks green", "checks skipped", "checks one failed", "checks several failed", "checks not mentioned",
-                                        "due: new", "due: ready", "due: red", "nothing is due", "look again"]
+                                        "checks none", "checks green", "checks skipped", "checks one failed", "checks several failed", "checks not mentioned"]
     private static func results(_ e: [String: Any]) -> [String] {
         if e["unreadable"] != nil { return ["unreadable"] }
         let checks = e["checks"] as? String ?? "?", title = e["title"] as? String ?? "?"

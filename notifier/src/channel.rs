@@ -24,6 +24,9 @@ pub type Log = Rc<dyn Fn(&str)>;
 const REPORT_INTERVAL: f64 = 900.0;
 /// A notifier that is not in charge must not cover up what the other one says.
 const NEWCOMER_INTERVAL: f64 = 3600.0;
+/// Right after pairing, someone looks at the app and waits. Otherwise the other one would cover it up for an hour.
+const PAIRING_INTERVAL: f64 = 60.0;
+const PAIRING_TIME: f64 = 900.0;
 /// A longer break is not about the last minute but about the whole day.
 const DAY_LIMIT: i64 = 300;
 const DAY: i64 = 86_400;
@@ -92,6 +95,8 @@ pub struct AppChannel {
     wait_until: Option<Date>,
     failures: u32,
     is_newcomer: bool,
+    /// The QR code that brought the setup code, and when that was. `None`: it is from the file.
+    pairing: Option<(String, Date)>,
     /// With the number of the settings back then.
     reported: Option<(Report, Option<i64>, Date)>,
 }
@@ -113,8 +118,17 @@ impl AppChannel {
             wait_until: None,
             failures: 0,
             is_newcomer: false,
+            pairing: None,
             reported: None,
         })
+    }
+
+    /// Of the setup code this channel has. Another QR code can bring the same one again, and then the app waits for a word about that.
+    pub fn set_pairing(&mut self, new: Option<(String, Date)>) {
+        if new != self.pairing {
+            self.pairing = new;
+            self.reported = None;
+        }
     }
 
     // Settings
@@ -283,7 +297,13 @@ impl AppChannel {
         r.trouble = r.trouble.or(self.full_until.map(|_| Trouble::Limit));
         let number = self.latest.as_ref().map(|l| l.number);
         if let Some((last, last_number, at)) = &self.reported {
-            let is_due = now - *at >= if self.is_newcomer { NEWCOMER_INTERVAL } else { REPORT_INTERVAL };
+            let is_awaited = self.pairing.as_ref().is_some_and(|(_, since)| (now - *since).abs() < PAIRING_TIME);
+            let is_due = now - *at
+                >= match self.is_newcomer {
+                    true if is_awaited => PAIRING_INTERVAL,
+                    true => NEWCOMER_INTERVAL,
+                    false => REPORT_INTERVAL,
+                };
             if !is_due && (self.is_newcomer || *last == r && *last_number == number) {
                 return;
             }
@@ -307,6 +327,7 @@ impl AppChannel {
             catalog: Some(r.catalog.clone()),
             used_settings: self.latest.as_ref().map(|l| l.number),
             misunderstood: self.latest.as_ref().is_some_and(|l| l.misunderstood),
+            pairing: self.pairing.as_ref().map(|(mark, _)| mark.clone()),
         };
         loop {
             match (state.seal(&self.code, key), &mut state.catalog) {

@@ -11,12 +11,16 @@ public enum RelayError: CoreError {
     case tooLarge, outage, appleUnreachable, unreadable
     /// The relay has sent it, but it has not arrived.
     case noCode
+    /// The QR code has expired, or the sender has stopped waiting.
+    case unknownPairing
+    /// Someone else was faster with this QR code.
+    case pairingUsed
     public var kind: ErrorKind { .relay(self) }
     /// Then the app tries again without anyone tapping. According to `docs/api.md` it should not do so after a block.
     public var mayResolveItself: Bool {
         switch self {
         case .unreachable, .outage, .appleUnreachable, .noCode: true
-        case .deviceUnregistered, .addressBlocked, .deviceBlocked, .wrongCode, .unknownApp, .unknownAddress, .tooLarge, .rateLimited, .unreadable: false
+        case .deviceUnregistered, .addressBlocked, .deviceBlocked, .wrongCode, .unknownApp, .unknownAddress, .tooLarge, .rateLimited, .unreadable, .unknownPairing, .pairingUsed: false
         }
     }
 
@@ -30,6 +34,8 @@ public enum RelayError: CoreError {
         case "unknown_app": .unknownApp
         case "unknown_address": .unknownAddress
         case "too_large": .tooLarge
+        case "unknown_pairing": .unknownPairing
+        case "pairing_used": .pairingUsed
         case "rate_limited": .rateLimited(after: wait)
         case "internal": .outage
         case "apns_unavailable": .appleUnreachable
@@ -82,24 +88,6 @@ public struct Relay: Sendable {
         _ = try await ask("POST", "notification", a.text, Body(payload: sealed.base64url, ttl: lifetime, collapseID: collapseID), expected: 201)
     }
 
-    package enum Answer: Equatable, Sendable {
-        case none, unchanged
-        /// `tag`: to ask next time whether this is still the latest.
-        case found(Data, tag: String?)
-    }
-    /// The settings for the sender. It only knows the address.
-    package func settings(for a: DeliveryAddress, tag: String? = nil) async throws -> Answer {
-        let (h, d) = try await ask("GET", "slots/" + Slot.settings.rawValue, a.text, nil, tag: tag, expected: [200, 204, 304])
-        return switch h.statusCode {
-        case 204: .none
-        case 304: .unchanged
-        default: .found(d, tag: h.value(forHTTPHeaderField: "ETag"))
-        }
-    }
-    package func put(state sealed: Data, for a: DeliveryAddress) async throws {
-        _ = try await ask("PUT", "slots/" + Slot.state.rawValue, a.text, (sealed, "application/octet-stream"), expected: [204])
-    }
-
     /// `nil`: There is none.
     func stored(_ slot: Slot, _ g: PushSecret) async throws -> Data? {
         let (h, d) = try await ask("GET", "slots/" + slot.rawValue, g.text, nil, expected: [200, 204])
@@ -110,15 +98,19 @@ public struct Relay: Sendable {
         _ = try await ask("PUT", "slots/" + Slot.settings.rawValue, g.text, (sealed, "application/octet-stream"), expected: [204])
     }
 
+    /// Leaves the setup code for the sender that showed the QR code. `sealed`: from `PairingCode.sealed`. The same bytes may be sent again.
+    public func handOver(_ sealed: Data, to c: PairingCode) async throws {
+        _ = try await ask("PUT", "pairing", c.mailbox, (sealed, "application/octet-stream"), expected: [204])
+    }
+
     private func ask(_ method: String, _ path: String, _ credential: String, _ body: (some Encodable)?, expected: Int) async throws -> Data {
         try await ask(method, path, credential, body.map { (try JSONEncoder().encode($0), "application/json") }, expected: [expected]).1
     }
     /// The credential is only in the header, because addresses end up in access logs.
-    private func ask(_ method: String, _ path: String, _ credential: String, _ body: (Data, type: String)?, tag: String? = nil, expected: Set<Int>) async throws -> (HTTPURLResponse, Data) {
+    private func ask(_ method: String, _ path: String, _ credential: String, _ body: (Data, type: String)?, expected: Set<Int>) async throws -> (HTTPURLResponse, Data) {
         var a = URLRequest(url: base.appending(path: "v1/" + path))
         a.httpMethod = method
         a.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
-        if let tag { a.setValue(tag, forHTTPHeaderField: "If-None-Match") }
         if let body {
             a.httpBody = body.0
             a.setValue(body.type, forHTTPHeaderField: "Content-Type")

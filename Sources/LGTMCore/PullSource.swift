@@ -175,7 +175,6 @@ actor RepoList {
     func remember(_ r: [RepoInfo], at time: Date = .now) { repos = r; since = time }
     /// `nil` if it was never loaded or is older.
     func recent(_ age: TimeInterval) -> [RepoInfo]? { since > .now - age ? repos : nil }
-    func forget() { since = .distantPast }
 }
 
 /// Conflicts that Gitea confirmed when asked. They remain until something happens on one of the two branches.
@@ -207,16 +206,10 @@ struct Gitea: PullSource {
     /// This is how long Gitea has to check a pull request again.
     let pause: Duration
     let gap = ScopeGap()
-    /// Only for the notifier. The app reads everything every time.
-    let ruleCache: RuleCache?, throttle: Throttle?, cache: LoadCache?
-    /// How old the repository list may be when loading, in seconds.
-    let repoListAge: TimeInterval
 
     init(base: URL, token: String, account: Int,
          configuration: URLSessionConfiguration = .ephemeral, network: HTTPClient? = nil, repos: RepoList = RepoList(),
-         conflicts: ConflictList = ConflictList(), pause: Duration = .seconds(2),
-         ruleCache: RuleCache? = nil, throttle: Throttle? = nil, cache: LoadCache? = nil, repoListAge: TimeInterval = 0) {
-        self.ruleCache = ruleCache; self.throttle = throttle; self.cache = cache; self.repoListAge = repoListAge
+         conflicts: ConflictList = ConflictList(), pause: Duration = .seconds(2)) {
         self.base = base; self.token = token; self.account = account; self.repos = repos; self.conflicts = conflicts; self.pause = pause
         self.network = network ?? HTTPClient(configuration)
     }
@@ -232,14 +225,7 @@ struct Gitea: PullSource {
         }
         let request = a
         return try await gate.pass {
-            if await throttle?.stopped == true { throw FetchError.http(429) }
-            let h: HTTPURLResponse, data: Data
-            do { (h, data) = try await network.fetch(request) } catch let e as URLError {
-                if e.code != .cancelled { await throttle?.slowDown() }
-                throw e
-            }
-            await throttle?.check(h)
-            await cache?.heard(h)
+            let (h, data) = try await network.fetch(request)
             guard h.statusCode == 200 || h.statusCode == 206 && tail != nil else {
                 if h.statusCode == 403, ScopeRefusal(data) != nil { await gap.remember() }
                 throw FetchError.http(h.statusCode)

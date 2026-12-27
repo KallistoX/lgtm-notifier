@@ -268,76 +268,28 @@ struct JumpTests {
 
 struct NotificationChoiceTests {
     private let catalog = Catalog.sample
-    private var turnedOn: NotificationChoice { var a = NotificationChoice(); a.isOn = true; return a }
-    private func choice(_ f: LabelFilter) -> NotificationChoice {
-        var a = turnedOn
-        a["ready", catalog] = ReasonChoice(isOn: true, labels: f)
-        return a
-    }
-    private func notifies(_ f: LabelFilter, _ labels: [String]) -> Bool {
-        choice(f).notifies("ready", repo: "a/b", labels: labels, catalog, RepoLevels(server: "s"))
-    }
 
     /// Notifications only exist once someone turns them on deliberately.
-    @Test func atFirstEverythingIsSilent() {
-        #expect(!NotificationChoice().isOn)
-        #expect(Reason.allCases.allSatisfy { !NotificationChoice().notifies($0.rawValue, repo: "a/b", labels: [], catalog, RepoLevels(server: "s")) })
-    }
+    @Test func atFirstEverythingIsSilent() { #expect(!NotificationChoice().isOn) }
     /// Turning them off and on again keeps what was set.
     @Test func turningOffKeepsTheChoice() {
-        var a = turnedOn
+        var a = NotificationChoice()
+        a.isOn = true
         a["new", catalog].isOn = true
         a.isOn = false
-        #expect(!a.notifies("new", repo: "a/b", labels: [], catalog, RepoLevels(server: "s")))
-        a.isOn = true
-        #expect(a.notifies("new", repo: "a/b", labels: [], catalog, RepoLevels(server: "s")))
+        #expect(a["new", catalog].isOn)
     }
     @Test func turnedOnTheDefaultsApply() {
-        let a = turnedOn
-        #expect(Reason.allCases.filter { a.notifies($0.rawValue, repo: "a/b", labels: [], catalog, RepoLevels(server: "s")) } == [.ready])
+        let a = NotificationChoice()
+        #expect(Reason.allCases.filter { a[$0.rawValue, catalog].isOn } == [.ready])
         #expect(catalog.reasons.map(\.key) == Reason.allCases.map(\.rawValue))
-        #expect(a["ready", catalog] == ReasonChoice(isOn: true))
-        #expect(a["ready", catalog].delay == 0)
-    }
-    @Test func allLabels() {
-        #expect(notifies(LabelFilter(), []) && notifies(LabelFilter(), ["x"]))
-    }
-    @Test func onlyWithLabel() {
-        let f = LabelFilter(kind: .only, labels: ["bug", "urgent"])
-        #expect(notifies(f, ["bug"]) && notifies(f, ["x", "urgent"]))
-        #expect(!notifies(f, ["x"]) && !notifies(f, []))
-    }
-    @Test func allExcept() {
-        let f = LabelFilter(kind: .except, labels: ["bug"])
-        #expect(!notifies(f, ["bug"]) && !notifies(f, ["x", "bug"]))
-        #expect(notifies(f, ["x"]) && notifies(f, []))
-    }
-    @Test func unlabeled() {
-        let only = LabelFilter(kind: .only, unlabeled: true)
-        #expect(notifies(only, []) && !notifies(only, ["x"]))
-        let both = LabelFilter(kind: .only, labels: ["bug"], unlabeled: true)
-        #expect(notifies(both, []) && notifies(both, ["bug"]) && !notifies(both, ["x"]))
-        let except = LabelFilter(kind: .except, unlabeled: true)
-        #expect(!notifies(except, []) && notifies(except, ["x"]))
+        #expect(a["ready", catalog] == ReasonChoice(isOn: true) && a["ready", catalog].delay == 0)
+        #expect(!a["uncharted", catalog].isOn)
     }
     /// Otherwise it keeps filtering, and nobody sees why.
     @Test func deletedLabelStaysVisible() {
-        let f = LabelFilter(kind: .only, labels: ["no longer exists"])
-        #expect(!notifies(f, ["bug"]))
-        #expect(catalog.selectable(f) == (catalog.labels + ["no longer exists"]).sorted())
+        #expect(catalog.selectable(LabelFilter(kind: .only, labels: ["no longer exists"])) == (catalog.labels + ["no longer exists"]).sorted())
         #expect(catalog.selectable(LabelFilter()) == catalog.labels.sorted())
-    }
-    @Test func hiddenRepoIsSilent() {
-        var a = turnedOn, levels = RepoLevels(server: "s")
-        levels.set("a/b", .hidden)
-        #expect(!a.notifies("ready", repo: "a/b", labels: [], catalog, levels))
-        #expect(a.notifies("ready", repo: "a/c", labels: [], catalog, levels))
-        a.evenIfHidden = ["a/b"]
-        #expect(a.notifies("ready", repo: "a/b", labels: [], catalog, levels))
-        #expect(!a.notifies("new", repo: "a/b", labels: [], catalog, levels))
-    }
-    @Test func unknownReasonStaysSilent() {
-        #expect(!turnedOn.notifies("uncharted", repo: "a/b", labels: [], catalog, RepoLevels(server: "s")))
     }
     /// A new reason comes from the sender, the app draws it without an update.
     @Test func catalogWithANewReasonAndNewFields() throws {
@@ -348,7 +300,7 @@ struct NotificationChoiceTests {
         // The app shows this name as it comes. It translates the known ones itself.
         #expect(k.reasons.map(\.reason) == [nil])
         #expect(catalog.reasons.map(\.reason) == Reason.allCases)
-        #expect(turnedOn.notifies("review", repo: "a/b", labels: [], k, RepoLevels(server: "s")))
+        #expect(NotificationChoice()["review", k].isOn)
     }
 }
 

@@ -1,6 +1,6 @@
 # Cases
 
-What Gitea answers, and what has to come out of it. The app and the notifier have to decide alike when a pull request is ready, so both have to pass every case here. Only `reading/asked-for.json` is for the app alone: someone opens a notification and wants to see exactly this pull request.
+What Gitea answers, and what has to come out of it. The app and the notifier have to decide alike when a pull request is ready, so both have to pass every case here. `notifying/` and `reading/frugal.json` are for the notifier alone: only it decides when to notify, and only it remembers something from one look to the next. `reading/asked-for.json` is for the app alone: someone opens a notification and wants to see exactly this pull request.
 
 **A new rule needs a case, and it has to be in both languages.** The rules are in `Sources/LGTMCore/Rules/` and in `notifier/src/rules/`. The CI does not notice a missing one: the random comparison finds a rule that only one side has, but not what both do wrong, and it does not look at the loading. How the guard works is in the [README](../README.md#the-rules).
 
@@ -62,7 +62,7 @@ Fields of a look, all but `expect` can be missing:
 | `usual` | answers that are there if someone asks and the look has no other answer for it |
 | `account`, `levels` | the user's id (7) and the chosen level of a repository |
 | `including` | only for the app: pull requests someone wants to see in any case |
-| `frugal` | the notifier's way: it remembers from one look to the next what cannot have changed |
+| `frugal` | only for the notifier: it remembers from one look to the next what cannot have changed |
 | `looks` | one after the other, each with `answers` and `expect` |
 
 An answer is given once and has to be asked for, otherwise the case fails. So does a request without an answer.

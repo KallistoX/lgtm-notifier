@@ -189,5 +189,57 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
         for secret in codes + [old, token, keys.secret.address.text, "dom/a", "marmalade"] { #expect(!log.contains(secret)) }
         print("STEP log: \(log.replacingOccurrences(of: "\n", with: " / "))")
     }
+
+    /// Starts with nothing but the token. The app only gets what is on the screen of the machine, and everything after that has to happen on its own.
+    @Test(.timeLimit(.minutes(4))) func withAQRCode() async throws {
+        let g = try await ThrowawayGitea(program: giteaProgram!, prepared: false)
+        defer { g.stop() }
+        _ = try await control("PUT", "gitea", Data("\(g.base.port!)".utf8))
+        #expect(try await g.createUser("leo") == 201)
+        #expect(try await g.api("PUT", "repos/dom/a/collaborators/leo", #"{"permission":"write"}"#).0 == 204)
+        struct Token: Decodable { let sha1: String }
+        let d = try await g.api("POST", "users/leo/tokens", #"{"name":"one","scopes":["read:repository","read:issue"]}"#, asUser: "leo").1
+        let token = try JSONDecoder().decode(Token.self, from: d).sha1
+        try write("gitea-token", token + "\n")
+        let keys = PushKeys(), code = keys.code(relay: "relay.test", gitea: "git.test")
+        _ = try await control("PUT", "settings", keys.sealed(SenderChoice(NotificationChoice(), RepoLevels(server: "git.test"), AutomaticLabels(server: "git.test", labels: [])), number: 1))
+        func arrived() async throws -> Arrived { try JSONDecoder().decode(Arrived.self, from: await control("GET", "relay.test")) }
+        func wait(_ what: String, _ done: () async throws -> Bool) async throws {
+            let began = Date.now
+            while try await !done() {
+                if Date.now.timeIntervalSince(began) > 75 { throw Failure(description: "\(what) did not happen. Log: \(try await host("log"))") }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            print("STEP \(what): \(Int(Date.now.timeIntervalSince(began))) s")
+        }
+
+        _ = try await host("up")
+        try await wait("1 asks for a setup code") { try await host("log").contains("PROBLEM: secrets/setup-code is missing") }
+        let screen = try await host("pair"), line = try #require(screen.split(separator: "\n").first { $0.hasPrefix("lgtm-notifier://") })
+        // No colors without a terminal. Compose may add colored lines of its own.
+        let picture = screen.split(separator: "\n").filter { $0.contains("▀") }
+        #expect(picture.count > 15 && !picture.contains { $0.contains("\u{1b}") })
+        let shown = try PairingCode(text: String(line))
+        // This side does not know the authority of the relay, so it takes the entrance for the test.
+        _ = try await control("PUT", "pairing/\(shown.mailbox)", shown.sealed(code))
+        let end = try await host("paired")
+        #expect(end.contains("Connected to https://git.test.") && end.hasSuffix("result 0"))
+        print("STEP 2 paired")
+
+        var memory = SenderMemory(server: "git.test")
+        memory.scanned(shown)
+        try await wait("3 the app sees it") {
+            guard let s = try await arrived().states.last else { return false }
+            memory.take(.accepted(try keys.state(s)))
+            return memory.isPaired(shown)
+        }
+        try await wait("4 first notification") {
+            try await arrived().messages.contains { keys.receiver(.everything).open(["relay": ["v": 1, "type": "notification", "payload": $0.payload]])?.content == .notice(PushMessage.setUp) }
+        }
+        let log = try await host("log")
+        #expect(log.contains("Works again.") || log.contains("Running."))
+        for secret in [shown.mailbox, shown.mark, shown.publicKey.base64url, code.text, token, keys.secret.address.text, "lgtm-notifier://"] { #expect(!log.contains(secret)) }
+        for secret in [shown.mailbox, shown.mark, code.text, token] { #expect(!end.contains(secret)) }
+    }
 }
 #endif

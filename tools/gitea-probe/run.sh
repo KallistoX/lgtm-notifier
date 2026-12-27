@@ -11,7 +11,7 @@ gitea --version
 result=0
 LGTM_GITEA=/usr/local/bin/gitea swift test --disable-automatic-resolution > "$build/log" 2>&1 || result=$?
 grep -E 'error:|recorded an issue|Fatal|Suite ProbeTests|Test run with' "$build/log" | sort -u || true
-[ "$result" = 0 ] || exit "$result"
+# After a crash none of the lines above say where it was.
+[ "$result" = 0 ] || { tail -n 150 "$build/log"; exit "$result"; }
 # Without the probe, green would be worthless.
 grep -q 'Suite ProbeTests passed' "$build/log"
-grep -q 'withARealGitea() passed' "$build/log"

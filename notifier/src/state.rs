@@ -54,6 +54,8 @@ pub struct State {
     pub used_settings: Option<i64>,
     /// Not everything that was chosen in the app is known here.
     pub misunderstood: bool,
+    /// Which QR code the setup code came through, see `PairingKey::mark`. An app from before that skips it.
+    pub pairing: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +72,8 @@ struct Raw<'a> {
     catalog: Option<&'a Catalog>,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing: Option<&'a str>,
 }
 
 impl State {
@@ -86,6 +90,7 @@ impl State {
             problem: self.problem,
             catalog: self.catalog.as_ref(),
             settings: self.used_settings,
+            pairing: self.pairing.as_deref(),
         })
     }
 }
@@ -104,7 +109,7 @@ mod tests {
 
     #[test]
     fn what_is_missing_is_left_out() {
-        let s = State { account: None, at: 5, version: "1.2.3".into(), problem: None, catalog: None, used_settings: None, misunderstood: false };
+        let s = State { account: None, at: 5, version: "1.2.3".into(), problem: None, catalog: None, used_settings: None, misunderstood: false, pairing: None };
         let id = base64_standard(&[7; 32]);
         assert_eq!(String::from_utf8(s.content(&[7; 32])).unwrap(), format!(r#"{{"at":5,"id":"{id}","misunderstood":false,"version":"1.2.3"}}"#));
     }

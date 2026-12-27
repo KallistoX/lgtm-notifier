@@ -10,7 +10,7 @@ FROM --platform=$BUILDPLATFORM docker.io/library/swift:6.4.4-noble@sha256:bebbd7
 WORKDIR /build
 COPY Package.swift Package.resolved ./
 # Empty folders are enough to fetch the packages.
-RUN mkdir -p Sources/LGTMCore/Resources Sources/LGTMCrypto Sources/LGTMNotifier Sources/lgtm-notifier Tests/LGTMCoreTests/Samples \
+RUN mkdir -p Sources/LGTMCore/Resources Sources/LGTMCrypto Tests/LGTMCoreTests/Samples \
     && swift package resolve --disable-dependency-cache --force-resolved-versions
 
 FROM docker.io/gitea/gitea:${GITEA} AS gitea
@@ -30,7 +30,7 @@ CMD ["bash", "/repo/tools/gitea-probe/run.sh"]
 FROM packages AS swift-tests
 # Encryption takes half of the time and hardly ever changes. Compiled with modules that are empty, it stays in a layer of its own.
 # In an archive that only gets unpacked at the start, because a layer cuts the times of files to whole seconds, and then Swift compiles everything again.
-RUN for t in Sources/LGTMCore Sources/LGTMCrypto Sources/LGTMNotifier Tests/LGTMCoreTests; do echo > "$t/Empty.swift"; done && echo 'print()' > Sources/lgtm-notifier/main.swift \
+RUN for t in Sources/LGTMCore Sources/LGTMCrypto Tests/LGTMCoreTests; do echo > "$t/Empty.swift"; done \
     && swift build --build-tests --disable-automatic-resolution && tar --format=posix -cf /compiled.tar .build && rm -r /build/* .build
 COPY . /repo
 # So /build can be in memory.
@@ -41,32 +41,31 @@ CMD ["bash", "-euc", "cp -r /repo/. /build; tar -xf /compiled.tar; swift test --
 FROM docker.io/library/rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS rust
 
 FROM rust AS rust-tests
-# OpenSSL gets compiled along, that takes make and perl. cargo-deny fetches its list with git.
-RUN apk add --no-cache cargo-deny git make perl && rustup component add clippy rustfmt
+# OpenSSL gets compiled along, that takes make and perl. cargo-deny fetches its list with git. Gitea needs git and bash.
+RUN apk add --no-cache bash cargo-deny git make perl && rustup component add clippy rustfmt
+COPY --from=gitea /app/gitea/gitea /usr/local/bin/gitea
+RUN gitea --version
+ENV LGTM_GITEA=/usr/local/bin/gitea
 WORKDIR /build/notifier
 ENV CARGO_PROFILE_DEV_DEBUG=0
 COPY notifier/Cargo.toml notifier/Cargo.lock ./
 # The packages hardly ever change. Compiled with a program that does nothing, they stay in a layer of their own.
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo test --locked --no-run && cargo clippy --locked --all-targets && rm -r src
-COPY Sources/LGTMNotifier/Version.swift ../Sources/LGTMNotifier/
 COPY Tests/LGTMCoreTests/Samples ../Tests/LGTMCoreTests/Samples/
 COPY cases ../cases/
 COPY tools/drift-check ../tools/drift-check/
-# The table of messages, and which tests of the old notifier in Swift need a counterpart.
+# The table of messages.
 COPY README.md ../
-COPY Tests/LGTMCoreTests/NotifierTests.swift ../Tests/LGTMCoreTests/
-COPY tools/end-to-end/run.sh ../tools/end-to-end/
 COPY notifier ./
 RUN find src -name '*.rs' -exec touch {} +
-# With what Swift has decided in /comparison, it compares as well.
-CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -e /comparison ]; then ../tools/drift-check/compare.sh /comparison; fi"]
+# With what Swift has decided in /comparison, it compares as well. WITH_GITEA=1 also runs the tests that start a real Gitea.
+CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -e /comparison ]; then ../tools/drift-check/compare.sh /comparison; fi; if [ -n \"${WITH_GITEA:-}\" ]; then cargo test --offline --locked --test real_gitea -- --ignored --nocapture; fi"]
 
 FROM rust AS build
 RUN apk add --no-cache make perl
 WORKDIR /build/notifier
 COPY notifier/Cargo.toml notifier/Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --locked --release && rm -r src
-COPY Sources/LGTMNotifier/Version.swift ../Sources/LGTMNotifier/
 COPY tools/package-list.pl ../tools/
 COPY notifier ./
 # The second name is the one it had in 1.0.3, beside the one in Swift. Whoever starts it there can take this image without changing anything.

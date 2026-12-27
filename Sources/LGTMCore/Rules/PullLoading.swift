@@ -82,30 +82,8 @@ extension Gitea {
         try await gather(u.owners) { b in
             // To Gitea, empty would mean: all.
             guard !b.isEmpty else { return [] }
-            return try await search(state, owner: b, in: u, query)
+            do { return try await search(state, query + [.init(name: "owner", value: b)]) } catch FetchError.http(400) where !u.isInvolved(with: b) { return [] }
         }
-    }
-    func search<T: RepoHit>(_ state: String, owner: String, in u: RepoContext, _ query: [URLQueryItem]) async throws -> [T] {
-        do { return try await search(state, query + [.init(name: "owner", value: owner)]) } catch FetchError.http(400) where !u.isInvolved(with: owner) { return [] }
-    }
-
-    /// Everything that is open, by owner. With a cache it only asks for what changed since the last look. `unknown`: Something changed in a repository
-    /// that is not in the list, so it may be a new one.
-    func open(in u: RepoContext) async throws -> (found: [(String, Result<[Hit], any Error>)], unknown: Bool) {
-        guard let cache else { return (try await search("open", in: u), false) }
-        let found = try await gather(u.owners) { b -> ([Hit], unknown: Bool) in
-            guard !b.isEmpty else { return ([], false) }
-            let asked = await cache.now
-            guard let since = await cache.since(b) else {
-                let hits: [Hit] = try await search("open", owner: b, in: u, [])
-                await cache.store(b, hits, asked: asked)
-                return (hits, false)
-            }
-            // Closed ones as well, otherwise nothing would say that they are gone.
-            let changes: [Hit] = try await search("all", owner: b, in: u, [.init(name: "since", value: since.ISO8601Format())])
-            return (await cache.update(b, changes, asked: asked), changes.contains { !u.repos.contains($0.repository.fullName) })
-        }
-        return (found.map { ($0, $1.map(\.0)) }, found.contains { (try? $0.1.get())?.unknown == true })
     }
 
     /// What concerns the user, no matter in which repository. Several filters in one request would all have to match at once. Whoever has reviewed no
@@ -132,14 +110,10 @@ extension Gitea {
     }
 
     func load(_ s: RepoLevels, including: Set<Pull.ID>, report: @escaping ProgressReporter) async throws -> Overview {
-        async let own = context(s, age: repoListAge)
+        async let own = context(s, age: 0)
         async let concerning: [Hit] = mine("open")
-        var (u, mine) = try await (own, concerning)
-        var (found, unknown) = try await open(in: u)
-        if unknown {
-            u = try await context(s, age: 0)
-            (found, _) = try await open(in: u)
-        }
+        let (u, mine) = try await (own, concerning)
+        let found: [(String, Result<[Hit], any Error>)] = try await search("open", in: u)
 
         var hits: [Hit] = [], missing: [String] = [], cause: (any Error)?, asked = Set<String>()
         for (owner, r) in found {
@@ -240,7 +214,7 @@ extension Gitea {
 
     /// Only these pull requests. `nil` if one is closed by now.
     func load(repo: String, _ numbers: [Int], _ report: @escaping ProgressReporter) async throws -> [(Int, Result<Pull?, any Error>)] {
-        async let rules = freshRules(repo)
+        async let rules = rules(repo)
         let prs = try await gather(numbers) { n -> PullRequest in try await fetch("\(repo)/pulls/\(n)").0 }
         let present = try await classified(repo, prs.compactMap { try? $0.1.get() }, rules, single: true, report)
         // In the same order, without those that did not arrive.
@@ -249,51 +223,24 @@ extension Gitea {
     }
 
     func load(repo: String, _ report: @escaping ProgressReporter) async throws -> [(Int, Result<Pull?, any Error>)] {
-        async let rules = freshRules(repo)
+        async let rules = rules(repo)
         let prs = try await openPulls(repo)
         return try await classified(repo, prs, rules, single: false, report)
     }
 
     func openPulls(_ repo: String) async throws -> [PullRequest] {
-        if let (pulls, targets) = await cache?.list(repo), try await unchanged(repo, pulls, targets) { return pulls }
-        let prs = try await all("\(repo)/pulls", [.init(name: "state", value: "open")]) { (a: [PullRequest]?) in a }
-        await cache?.store(repo, prs)
-        return prs
+        try await all("\(repo)/pulls", [.init(name: "state", value: "open")]) { (a: [PullRequest]?) in a }
     }
-    /// Whether the target branches are where they were, and no conflict is in doubt.
-    func unchanged(_ repo: String, _ pulls: [PullRequest], _ targets: [String: String]) async throws -> Bool {
-        for p in pulls where p.draft != true && p.mergeable == false { guard await conflicts.knows(repo, p) else { return false } }
-        return try await gather(targets.keys.sorted()) { try await branch(repo, $0).commit?.id }
-            .allSatisfy { name, r in if case .success(let id?) = r { id == targets[name] } else { false } }
-    }
-
-    /// `nil`: there are still cached ones.
-    func freshRules(_ repo: String) async throws -> Rules? { await ruleCache?.has(repo) == true ? nil : try await rules(repo) }
-
-    /// Uses cached rules as long as no pull request looks ready. Otherwise only fresh ones count, and if they changed, it starts over.
-    func classified(_ repo: String, _ prs: [PullRequest], _ fresh: Rules?, single: Bool, _ report: @escaping ProgressReporter)
+    func classified(_ repo: String, _ prs: [PullRequest], _ rules: Rules, single: Bool, _ report: @escaping ProgressReporter)
     async throws -> [(Int, Result<Pull?, any Error>)] {
-        func classify(_ rules: [String: BranchProtection]) async throws -> [(Int, Result<Pull?, any Error>)] {
-            try await gather(prs) { p in
-                let p = try await rechecked(repo, p, fresh: single)
-                guard p.isOpen else { return nil }
-                let v = try await assemble(repo, p, rules[p.base.ref])
-                await report(.loaded(v))
-                return v
-            }.map { ($0.number, $1) }
-        }
-        let targets = Set(prs.map(\.base.ref))
-        var earlier: ([String: BranchProtection], [(Int, Result<Pull?, any Error>)])?
-        if fresh == nil, let cached = await ruleCache?.rules(repo, targets) {
-            let result = try await classify(cached)
-            guard result.contains(where: { if case .success(let v?) = $0.1 { v.obstacle == nil } else { false } }) else { return result }
-            earlier = (cached, result)
-        }
-        let current = if let fresh { fresh } else { try await rules(repo) }
-        let rules = try await protection(repo, current, prs)
-        await ruleCache?.store(repo, rules)
-        if let (cached, result) = earlier, targets.allSatisfy({ cached[$0] == rules[$0] }) { return result }
-        return try await classify(rules)
+        let rules = try await protection(repo, rules, prs)
+        return try await gather(prs) { p in
+            let p = try await rechecked(repo, p, fresh: single)
+            guard p.isOpen else { return nil }
+            let v = try await assemble(repo, p, rules[p.base.ref])
+            await report(.loaded(v))
+            return v
+        }.map { ($0.number, $1) }
     }
 
     func pull(_ repo: String, _ number: Int) async throws -> PullRequest {

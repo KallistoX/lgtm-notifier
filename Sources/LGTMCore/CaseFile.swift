@@ -3,8 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// A file from `cases/`: what Gitea answers and what has to come out of it. Whatever decides like the app has to pass every case, also a notifier in another
-/// language. The format is described in `cases/README.md`. It lives here and not in the tests, so that the app's own tests can check the version it uses.
+/// A file from `cases/rules/` or `cases/reading/`: what Gitea answers and what has to come out of it. App and notifier have to pass them alike. The format is
+/// described in `cases/README.md`. It lives here and not in the tests, so that the app's own tests can check the version it uses.
 public struct CaseFile {
     public struct Problem: Error, CustomStringConvertible { public let description: String }
     private typealias Object = [String: Any]
@@ -23,7 +23,7 @@ public struct CaseFile {
         for c in cases {
             // `null` takes back what is in `common`.
             let name: String = try Self.value(c, "name"), c = common.merging(c) { $1 }.filter { !($0.value is NSNull) }
-            do { result += try await (c["looks"] == nil ? Self.rules(c) : c["pull"] == nil ? Self.reading(c) : Self.notifying(c)).map { "\(about), \(name): \($0)" } }
+            do { result += try await (c["looks"] == nil ? Self.rules(c) : Self.reading(c)).map { "\(about), \(name): \($0)" } }
             catch let p as Problem { throw Problem(description: "\(about), \(name): \(p)") }
         }
         return result
@@ -43,7 +43,7 @@ public struct CaseFile {
     }
 
     /// `nil`: One of Gitea's answers cannot be read.
-    private static func pull(_ c: Object, repo: String = "a/b") async throws -> Pull? {
+    private static func pull(_ c: Object) async throws -> Pull? {
         do {
             let pr: PullRequest = try read((c["pull"] as? Object ?? [:]).merging(c["change"] as? Object ?? [:]) { $1 })
             // Without rules and without a branch it is not known what applies.
@@ -54,7 +54,7 @@ public struct CaseFile {
                     return branch
                 }
             } else { branch?.protection }
-            var v = Pull(repo: repo, pr: pr, checks: try c["checks"].map(read) ?? [], files: try c["files"].map(read), protection: protection,
+            var v = Pull(repo: "a/b", pr: pr, checks: try c["checks"].map(read) ?? [], files: try c["files"].map(read), protection: protection,
                          reviews: try c["reviews"].map(read) ?? [])
             v.stillChecking = c["stillChecking"] as? Bool ?? false
             return v
@@ -79,60 +79,10 @@ public struct CaseFile {
         }
     }
 
-    // MARK: When to notify
-
-    private static func notifying(_ c: Object) async throws -> [String] {
-        try await zip(lookByLook(c), value(c, "looks") as [Object]).enumerated().flatMap { i, look in try compare(look.0, value(look.1, "expect")).map { "look \(i + 1): \($0)" } }
-    }
-    /// One look after the other. In between, the state gets stored and read again like after a restart.
-    private static func lookByLook(_ c: Object) async throws -> [Object] {
-        _ = try object(c, "the case", ["name", "bodies", "pull", "rules", "settings", "looks"])
-        let bodies = c["bodies"] as? Object ?? [:], catalog = Catalog(reasons: [.init(key: "ready", name: "", onByDefault: true)], labels: [])
-        // 2026-12-23, 12:00 UTC
-        var state = NotificationState(), now = Date(timeIntervalSince1970: 1_798_027_200), settings: SenderChoice = try read(c["settings"] ?? Object(), JSONDecoder())
-        var open: [DueNotification] = [], results: [Object] = []
-        for (i, look) in (try value(c, "looks") as [Object]).enumerated() {
-            _ = try object(look, "look \(i + 1)", ["after", "pulls", "settings", "off", "notLoaded", "leftOut", "onRequest", "closed", "completeRepos", "mergeableRepos", "answer", "earlier", "expect"])
-            now += look["after"] as? Double ?? 60
-            if let s = look["settings"] { settings = try read(s, JSONDecoder()) }
-            var pulls: [Pull] = []
-            for p in try filled(look["pulls"] ?? [Any](), bodies) as? [Any] ?? [] {
-                // Here, too, `null` takes back what is there for all.
-                let own = try object(p, "a pull request", ["repo", "change", "checks", "files", "rules", "branch", "reviews"])
-                let all = ["pull": c["pull"]!, "rules": c["rules"] ?? [Any]()].merging(own) { $1 }.filter { !($0.value is NSNull) }
-                guard let v = try await pull(all, repo: own["repo"] as? String ?? "a/b") else { throw Problem(description: "look \(i + 1): a pull request is not readable") }
-                pulls.append(v)
-            }
-            func names(_ key: String) -> [String] { look[key] as? [String] ?? [] }
-            let complete = Set(look["completeRepos"] as? [String] ?? ["a/b"])
-            let overview = Overview(pulls: pulls, notLoaded: names("notLoaded"), leftOut: Set(names("leftOut")), onRequest: Set(names("onRequest")), completeRepos: complete,
-                                    mergeableRepos: (look["mergeableRepos"] as? [String]).map(Set.init) ?? complete, closed: Set(names("closed")))
-            var outcome = NotificationState.Outcome(due: [], lookAgain: nil)
-            if look["off"] as? Bool == true { state.mute() } else { outcome = state.compare(overview, settings, catalog, now: now) }
-            for (key, list) in [("earlier", open), ("answer", outcome.due)] {
-                switch look[key] as? String ?? (key == "answer" ? "accepted" : "none") {
-                case "accepted": list.forEach { state.accepted($0) }
-                case "dropped": list.forEach { state.dropped($0) }
-                case "none": if key == "answer" { open += list }
-                case let word: throw Problem(description: "look \(i + 1): \(key) is \(word)")
-                }
-            }
-            state = NotificationState.read(try state.encoded())
-            var result: Object = ["due": outcome.due.map { "\($0.reason.rawValue) \($0.id)" }.sorted(), "remembered": state.pulls.keys.sorted()]
-            if let d = outcome.lookAgain { result["lookAgain"] = d.timeIntervalSince(now) }
-            result["memory"] = try JSONSerialization.jsonObject(with: state.encoded())
-            results.append(result)
-        }
-        return results
-    }
-
     /// The same case with everything that comes out here, for another language to compare with.
     static func answered(_ c: [String: Any]) async throws -> [String: Any] {
-        guard let looks = c["looks"] as? [Object] else {
-            let v = try await pull(c.filter { !($0.value is NSNull) })
-            return c.merging(["expect": answer(v, automatic: Set(c["automatic"] as? [String] ?? []))]) { $1 }
-        }
-        return c.merging(["looks": try await zip(looks, lookByLook(c)).map { $0.merging(["expect": $1]) { $1 } }]) { $1 }
+        let v = try await pull(c.filter { !($0.value is NSNull) })
+        return c.merging(["expect": answer(v, automatic: Set(c["automatic"] as? [String] ?? []))]) { $1 }
     }
 
     // MARK: The reading
@@ -166,17 +116,15 @@ public struct CaseFile {
     }
 
     private static func reading(_ c: Object) async throws -> [String] {
-        _ = try object(c, "the case", ["name", "bodies", "usual", "account", "levels", "including", "frugal", "looks"])
-        let server = Server(), bodies = c["bodies"] as? Object ?? [:], frugal = c["frugal"] as? Bool ?? false
+        _ = try object(c, "the case", ["name", "bodies", "usual", "account", "levels", "including", "looks"])
+        let server = Server(), bodies = c["bodies"] as? Object ?? [:]
         var levels = RepoLevels(server: "git.test")
         for (repo, l) in c["levels"] as? [String: String] ?? [:] {
             guard let l = RepoLevel(rawValue: l) else { throw Problem(description: "unknown level \(l)") }
             levels.set(repo, l)
         }
-        // The app loads everything every time. The notifier keeps what cannot have changed.
         let gitea = Gitea(base: URL(string: "https://git.test")!, token: "secret", account: c["account"] as? Int ?? 7,
-                          network: HTTPClient { try await server.answer($0) }, pause: .zero, ruleCache: frugal ? RuleCache(maxAge: 600) : nil,
-                          cache: frugal ? LoadCache(maxAge: 1800, overlap: 30) : nil, repoListAge: frugal ? 600 : 0)
+                          network: HTTPClient { try await server.answer($0) }, pause: .zero)
         var found: [String] = []
         for (i, look) in (try value(c, "looks") as [Object]).enumerated() {
             _ = try object(look, "look \(i + 1)", ["answers", "expect"])
@@ -234,9 +182,9 @@ public struct CaseFile {
         var usual: Object = [:]
         if found["step"] != nil { usual = ["step": "merge", "red": false, "ready": expected["step"] as? String != "none", "automatic": false, "unknown": [String]()] }
         for key in ["pulls"] where found[key] != nil { usual[key] = Object() }
-        for key in ["notLoaded", "leftOut", "onRequest", "closed", "readOnlyRepos", "due"] where found[key] != nil { usual[key] = [String]() }
+        for key in ["notLoaded", "leftOut", "onRequest", "closed", "readOnlyRepos"] where found[key] != nil { usual[key] = [String]() }
         // Not compared, unless the case says something about it.
-        for key in ["title", "checks", "remembered", "memory"] { usual[key] = found[key] }
+        for key in ["title", "checks"] { usual[key] = found[key] }
         let expected = usual.merging(expected) { $1 }
         return Set(found.keys).union(expected.keys).sorted().flatMap { key -> [String] in
             if key == "pulls", let f = found[key] as? [String: Object], let e = expected[key] as? [String: Object] {

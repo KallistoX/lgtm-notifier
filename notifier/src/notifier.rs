@@ -7,6 +7,7 @@ use crate::{
     date::Date,
     gitea::{Account, Gitea},
     memory::{AppMemory, Keeper, Memory, NotificationState},
+    pairing::Paired,
     problem::Problem,
     rules::notifying::{Due, Reason},
     secret_files::SecretFiles,
@@ -139,8 +140,16 @@ impl Notifier {
     /// Out of `self`, and it has to come back.
     fn current_channel(&mut self) -> Result<AppChannel, Problem> {
         // Before the token: Without the code there is nobody who could be told about it.
-        let code = self.files.setup_code()?;
-        if let Some(c) = self.channel.take_if(|c| c.code == code) {
+        let (code, pairing) = match self.files.setup_code() {
+            Ok(code) => (code, None),
+            Err(p @ (Problem::MissingFile(_) | Problem::EmptyFile(_))) => {
+                let paired = Paired::read(&self.config.state).ok_or(p)?;
+                (paired.code, Some((paired.mark, Date::from_unix(paired.at as f64))))
+            }
+            Err(p) => return Err(p),
+        };
+        if let Some(mut c) = self.channel.take_if(|c| c.code == code) {
+            c.set_pairing(pairing);
             return Ok(c);
         }
         let fingerprint = code.fingerprint();
@@ -150,7 +159,8 @@ impl Notifier {
                 *m = Memory { app: Some(AppMemory::new(fingerprint)), ..Memory::default() };
             }
         })?;
-        let new = AppChannel::new(code, &self.authorities, self.environment, self.log.clone(), &self.version)?;
+        let mut new = AppChannel::new(code, &self.authorities, self.environment, self.log.clone(), &self.version)?;
+        new.set_pairing(pairing);
         self.gitea = None;
         self.labels_read = None;
         self.next_look = None;

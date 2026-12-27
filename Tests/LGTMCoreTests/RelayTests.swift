@@ -13,6 +13,8 @@ final class FakeRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var devices: [String: String] = [:]
     private var open: [String: String] = [:]
+    /// Per credential. Empty: open, but nobody has used it yet.
+    private var mailboxes: [String: Data] = [:]
     /// Per path: These answers come first, after that it works normally. A code below zero is a network error.
     var precheckAnswer: [String: [(Int, String)]] = [:]
     /// The request takes effect, but the answer gets lost.
@@ -61,6 +63,15 @@ final class FakeRelay: @unchecked Sendable {
                 guard devices[who] != nil else { return error(410, "unknown_address") }
                 slots[who, default: [:]]["settings"] = d
                 return swallowed.contains(what) ? (URLError.Code.networkConnectionLost.rawValue, [:], Data()) : (204, [:], Data())
+            case "PUT /v1/pairing":
+                guard who.hasPrefix("Bearer prm_") else { return error(400, "bad_credentials") }
+                let d = bodyData(r)
+                if d.isEmpty { return error(400, "bad_request") }
+                if d.count > 4096 { return error(413, "too_large") }
+                guard let there = mailboxes[who] else { return error(410, "unknown_pairing") }
+                guard there.isEmpty || there == d else { return error(409, "pairing_used") }
+                mailboxes[who] = d
+                return swallowed.contains(what) ? (URLError.Code.networkConnectionLost.rawValue, [:], Data()) : (204, [:], Data())
             default: return error(400, "bad_request")
             }
         }
@@ -68,6 +79,9 @@ final class FakeRelay: @unchecked Sendable {
     /// Registered without a handshake.
     func knows(_ g: PushSecret) { lock.withLock { devices["Bearer \(g.text)"] = device.hex } }
     func stored(_ g: PushSecret, _ name: String) -> Data? { lock.withLock { slots["Bearer \(g.text)"]?[name] } }
+    /// What the sender does before it shows the QR code, and what it finds later.
+    func open(_ c: PairingCode) { lock.withLock { mailboxes["Bearer \(c.mailbox)"] = Data() } }
+    func handedOver(_ c: PairingCode) -> Data? { lock.withLock { mailboxes["Bearer \(c.mailbox)"] } }
     /// This is how the sender writes, and how someone replays an old one.
     func leave(_ d: Data?, _ g: PushSecret, _ name: String) { lock.withLock { slots["Bearer \(g.text)", default: [:]][name] = d } }
     private func testValue(_ hex: String) -> String {
@@ -148,6 +162,7 @@ extension NetworkTests { @Suite struct RelayTests {
     @Test(arguments: [
         (409, "device_unregistered", RelayError.deviceUnregistered), (409, "address_blocked", .addressBlocked), (409, "device_blocked", .deviceBlocked),
         (409, "wrong_code", .wrongCode), (409, "unknown_app", .unknownApp), (410, "unknown_address", .unknownAddress), (413, "too_large", .tooLarge),
+        (410, "unknown_pairing", .unknownPairing), (409, "pairing_used", .pairingUsed),
         (429, "rate_limited", .rateLimited(after: nil)), (500, "internal", .outage), (503, "apns_unavailable", .appleUnreachable),
         (400, "bad_request", .unreadable), (400, "bad_credentials", .unreadable),
         // There is something in front of the relay that sends its own pages.
@@ -200,7 +215,7 @@ extension NetworkTests { @Suite(.timeLimit(.minutes(1))) struct HandshakeTests {
     }
     /// According to `docs/api.md` the app should not carry on by itself after a block.
     @Test(arguments: [(RelayError.unreachable, true), (.outage, true), (.appleUnreachable, true), (.noCode, true),
-                      (.deviceBlocked, false), (.addressBlocked, false), (.unknownApp, false), (.rateLimited(after: 5), false), (.unreadable, false)])
+                      (.deviceBlocked, false), (.addressBlocked, false), (.unknownApp, false), (.rateLimited(after: 5), false), (.unreadable, false), (.unknownPairing, false), (.pairingUsed, false)])
     func whenTheAppTriesAgainOnItsOwn(_ f: RelayError, _ wanted: Bool) { #expect(f.mayResolveItself == wanted) }
 
     @Test func withoutACodeOneMoreAttemptThenItEnds() async {

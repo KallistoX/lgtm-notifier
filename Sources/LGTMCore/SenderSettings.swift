@@ -89,9 +89,11 @@ public struct SenderState: Codable, Equatable, Sendable {
     let usedSettings: Int?
     /// It does not know everything that was chosen in the app.
     let misunderstood: Bool
+    /// `PairingCode.mark` of the QR code it got its setup code with. `nil`: It was set up with the file, or is older.
+    let pairing: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, account, at, version, problem, catalog
+        case id, account, at, version, problem, catalog, pairing
         case usedSettings = "settings", misunderstood
     }
 
@@ -103,10 +105,11 @@ public struct SenderState: Codable, Equatable, Sendable {
         account = c.readable(.account); version = c.readable(.version) ?? ""; problem = c.readable(.problem); catalog = c.readable(.catalog)
         usedSettings = c.readable(.usedSettings).flatMap { (0...SenderSettings.highestNumber).contains($0) ? $0 : nil }
         misunderstood = c.readable(.misunderstood) ?? false
+        pairing = c.readable(.pairing)
     }
 
-    package init(id: Data, account: String?, at: Date, version: String, problem: String?, catalog: Catalog?, usedSettings: Int? = nil, misunderstood: Bool = false) {
-        self.usedSettings = usedSettings; self.misunderstood = misunderstood
+    package init(id: Data, account: String?, at: Date, version: String, problem: String?, catalog: Catalog?, usedSettings: Int? = nil, misunderstood: Bool = false, pairing: String? = nil) {
+        self.usedSettings = usedSettings; self.misunderstood = misunderstood; self.pairing = pairing
         self.id = id; self.account = account; self.at = Int(at.timeIntervalSince1970); self.version = version
         self.problem = problem; self.catalog = catalog
     }
@@ -121,7 +124,7 @@ extension RelayError {
         switch self {
         case .rateLimited(let s): .seconds(min(max(s ?? 60, 1), 3600))
         case .unreachable, .outage: .seconds(min(30 << min(attempts, 5), 900))
-        case .deviceUnregistered, .addressBlocked, .deviceBlocked, .wrongCode, .unknownApp, .unknownAddress, .tooLarge, .appleUnreachable, .unreadable, .noCode: nil
+        case .deviceUnregistered, .addressBlocked, .deviceBlocked, .wrongCode, .unknownApp, .unknownAddress, .tooLarge, .appleUnreachable, .unreadable, .noCode, .unknownPairing, .pairingUsed: nil
         }
     }
 }

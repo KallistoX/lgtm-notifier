@@ -5,9 +5,11 @@ import Testing
 /// The top folder of this repository.
 let repoFolder = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-/// Every case in `cases/`.
+/// Every case in `cases/` that is about the app as well.
 @Suite struct CaseTests {
-    static let files = ["rules", "reading", "notifying"].flatMap { folder in
+    /// When to notify and what can be kept from one look to the next is only decided in the notifier.
+    static let files = all.filter { !$0.hasPrefix("notifying/") && $0 != "reading/frugal.json" }
+    static let all = ["rules", "reading", "notifying"].flatMap { folder in
         ((try? FileManager.default.contentsOfDirectory(atPath: repoFolder.appending(path: "cases/\(folder)").path)) ?? []).filter { $0.hasSuffix(".json") }.sorted().map { "\(folder)/\($0)" }
     }
 

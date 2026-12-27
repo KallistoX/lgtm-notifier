@@ -30,6 +30,8 @@ public struct SenderMemory: Codable, Equatable, Sendable {
     static let comeback: TimeInterval = 4500
     /// It looks every minute.
     static let patience: TimeInterval = 300
+    /// How long a scanned QR code counts as a yes to its sender.
+    static let consent: TimeInterval = 3600
 
     private let server: String
     public private(set) var state: SenderState?
@@ -39,10 +41,14 @@ public struct SenderMemory: Codable, Equatable, Sendable {
     private var number: Int?, since: Date?
     /// Since when there is nothing from a sender at the relay. Turning notifications off deletes it there.
     private var emptySince: Date?
+    /// The QR code that was scanned last, until its sender is accepted. Only once, because the sender keeps the mark in its state for good. Otherwise one that
+    /// was replaced since then could come back without a question.
+    private var scan: Scan?
+    private struct Scan: Codable, Equatable, Sendable { let mark: String, at: Date }
     /// When the app last looked. Is not kept: Only a new look can tell that a sender is silent.
     private var checked: Date?
 
-    private enum CodingKeys: String, CodingKey { case server, state, newcomer, declined, number, since, emptySince }
+    private enum CodingKeys: String, CodingKey { case server, state, newcomer, declined, number, since, emptySince, scan }
 
     public init(server: String) { self.server = server }
 
@@ -60,6 +66,7 @@ public struct SenderMemory: Codable, Equatable, Sendable {
             state = s
             emptySince = nil
             if newcomer?.id == s.id { newcomer = nil }
+            if let scan, s.pairing == scan.mark { self.scan = nil }
         case .newcomer(let s): if s.id != declined { newcomer = s }
         }
         return state?.id != before || isBehind
@@ -73,6 +80,15 @@ public struct SenderMemory: Codable, Equatable, Sendable {
         declined = newcomer?.id
         newcomer = nil
     }
+
+    /// Before handing over the setup code. Whoever scans the QR code of a sender has already agreed to it, also after declining it earlier.
+    public mutating func scanned(_ c: PairingCode, at now: Date = .now) { scan = Scan(mark: c.mark, at: now) }
+    /// For `SenderExchange.report`. Goes by the clock of this device alone.
+    public func scannedMark(at now: Date = .now) -> String? { scan.flatMap { abs(now.timeIntervalSince($0.at)) <= Self.consent ? $0.mark : nil } }
+    /// Notifications were turned off.
+    public mutating func forgetScan() { scan = nil }
+    /// The sender in charge is the one that showed this QR code, and it works with the setup code from this device.
+    public func isPaired(_ c: PairingCode) -> Bool { state?.pairing == c.mark }
 
     /// The number the sender works with. The app has to count on from there.
     public var used: Int? { state?.usedSettings }
@@ -93,7 +109,11 @@ public struct SenderMemory: Codable, Equatable, Sendable {
 extension SenderMemory {
     /// Starts over after a new setup code, for another server, or if it is unreadable.
     public static func read(_ data: Data?, server: String, _ p: PushKeys?) -> Self {
-        guard let data, let m = try? JSONDecoder().decode(Self.self, from: data), m.server == server, let sender = p?.sender, m.state?.id == sender else { return Self(server: server) }
-        return m
+        guard let data, let m = try? JSONDecoder().decode(Self.self, from: data), m.server == server, let p, m.state?.id == p.sender else { return Self(server: server) }
+        if m.state != nil { return m }
+        // Nobody has reported yet. Only the QR code still counts.
+        var new = Self(server: server)
+        new.scan = m.scan
+        return new
     }
 }

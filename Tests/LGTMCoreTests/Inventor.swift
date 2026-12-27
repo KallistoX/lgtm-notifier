@@ -1,7 +1,7 @@
 import Foundation
 @testable import LGTMCore
 
-/// Invents pull requests and what happens to them, as raw answers from Gitea in the format of `cases/`. Every word and every number that the rules of either
+/// Invents pull requests, as raw answers from Gitea in the format of `cases/`. Every word and every number that the rules of either
 /// language contain is built in, so that a condition which only one of them has makes a difference somewhere.
 struct Inventor {
     /// The same seed always gives the same cases.
@@ -183,79 +183,9 @@ struct Inventor {
         return c
     }
 
-    // MARK: Over several days
-
-    private struct Known { var repo: String, number: Int, created: Double, sha = 1, check: String, labels: [String] = [], draft = false }
-    private static let sequenceStart = 1_798_027_200.0
-    private static let repos = ["a/b", "a/b", "a/c", "d/e"], states = ["running", "running", "green", "green", "green", "red", "none"]
+    /// Every field that an answer has in any case.
     static var raw: Object { ["number": 1, "title": "fix: a title", "body": NSNull(), "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-22T12:00:00Z", "updated_at": "2026-12-22T12:00:00Z",
                               "state": "open", "draft": false, "mergeable": true, "merged": false, "labels": [Any](), "user": ["login": "ann"], "head": ["sha": "s1", "ref": "topic"], "base": ["ref": "main"]] }
-    private static func one(_ status: String) -> Object { ["checks": [["id": 1, "context": "ci", "status": status, "description": NSNull()] as Object]] }
-    static var bodies: Object { ["green": one("success"), "red": one("failure"), "running": one("pending"), "none": Object()] }
-
-    private mutating func choice() -> Object {
-        var reasons = Object()
-        for key in ["new", "ready", "red"] where chance(0.7) {
-            var o: Object = ["isOn": chance(0.85), "delay": mostly(0, 0.6, [5, 15, 30, 60, 1, number(0...90)])]
-            if chance(0.4) { o["labels"] = ["kind": pick(LabelFilter.Kind.allCases).rawValue, "labels": some(0...2) { $0.pick(Self.labels) }, "unlabeled": chance(0.3)] as Object }
-            reasons[key] = o
-        }
-        var levels = Object()
-        for repo in Set(Self.repos).sorted() where chance(0.4) { levels[repo] = pick(RepoLevel.allCases).rawValue }
-        return ["reasons": reasons, "repoLevels": levels, "evenIfHidden": Set(Self.repos).sorted().filter { _ in chance(0.3) }, "automaticLabels": chance(0.6) ? ["auto"] : []]
-    }
-
-    /// Pull requests come, change and go, someone changes the settings, and not everything can be loaded every time.
-    mutating func sequence(_ i: Int) -> Object {
-        var clock = Self.sequenceStart, pulls: [Known] = [], next = 1, looks: [Object] = []
-        var complete = Set(Self.repos).sorted().filter { _ in chance(0.8) }, mergeable = Set(Self.repos).sorted().filter { _ in chance(0.8) }
-        for _ in 0..<20 {
-            var look = Object()
-            let after = mostly(60.0, 0.5, [1, 19, 20, 21, 300, 600, 900, 0.3, 86_400, Double(max(0, number(1...100))), Double(max(0, number(1...100))) * 60])
-            if after != 60 { look["after"] = after }
-            clock += after
-            for k in pulls.indices {
-                if chance(0.35) { pulls[k].check = pick(Self.states) }
-                if chance(0.12) { pulls[k].sha += 1 }
-                if chance(0.12) { pulls[k].labels = some(0...2) { $0.pick(Self.labels) } }
-                if chance(0.05) { pulls[k].draft.toggle() }
-            }
-            var gone: [String] = []
-            pulls.removeAll { p in
-                guard chance(0.04) else { return false }
-                gone.append("\(p.repo)#\(p.number)"); return true
-            }
-            while pulls.count < 2 || pulls.count < 6 && chance(0.15) {
-                pulls.append(Known(repo: pick(Self.repos), number: next, created: clock - Double(pick([0, 0, 10, 299, 300, 301, 360, 86_400, number(0...500)])), check: pick(Self.states), labels: some(0...2) { $0.pick(Self.labels) }))
-                next += 1
-            }
-            if chance(0.08) { complete = Set(Self.repos).sorted().filter { _ in chance(0.8) } }
-            if chance(0.04) { mergeable = Set(Self.repos).sorted().filter { _ in chance(0.8) } }
-            if chance(0.12) { look["settings"] = choice() }
-            if chance(0.02) { look["off"] = true }
-            if chance(0.12) { look["answer"] = pick(["none", "none", "dropped"]) }
-            if chance(0.05) { look["earlier"] = pick(["accepted", "dropped"]) }
-
-            var shown: [Object] = [], missing: Set<String> = [], leftOut: [String] = [], onRequest: [String] = []
-            if chance(0.1) { missing.insert(pick(["a", "a/b", "a/c", "d", "d/e"])) }
-            for p in pulls {
-                let id = "\(p.repo)#\(p.number)"
-                if missing.contains(p.repo) || missing.contains(String(p.repo.prefix(1))) { continue }
-                if chance(0.04) { missing.insert(id); continue }
-                if chance(0.04) { leftOut.append(id); continue }
-                if chance(0.02) { onRequest.append(id) }
-                var o: Object = ["@": p.check, "repo": p.repo]
-                o["change"] = ["number": p.number, "labels": p.labels.map { ["name": $0] }, "head": ["sha": "s\(p.sha)", "ref": "topic"], "draft": p.draft,
-                               "created_at": Date(timeIntervalSince1970: p.created.rounded(.down)).formatted(.iso8601)] as Object
-                if chance(0.03) { o["rules"] = NSNull() }
-                shown.append(o)
-            }
-            look["pulls"] = shown; look["completeRepos"] = complete; look["mergeableRepos"] = mergeable
-            for (k, v) in [("notLoaded", missing.sorted()), ("leftOut", leftOut), ("onRequest", onRequest), ("closed", gone.filter { _ in chance(0.5) })] where !v.isEmpty { look[k] = v }
-            looks.append(look)
-        }
-        return ["name": "sequence \(i)", "pull": Self.raw, "bodies": Self.bodies, "settings": choice(), "looks": looks]
-    }
 
     // MARK: Settings
 

@@ -15,9 +15,6 @@ let package = Package(
             "LGTMCore",
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
         ]),
-        // The logic of the program, so that tests can reach it.
-        .target(name: "LGTMNotifier", dependencies: ["LGTMCore"]),
-        .executableTarget(name: "lgtm-notifier", dependencies: ["LGTMCore", "LGTMCrypto", "LGTMNotifier"]),
-        .testTarget(name: "LGTMCoreTests", dependencies: ["LGTMCore", "LGTMCrypto", "LGTMNotifier"], exclude: ["Samples"]),
+        .testTarget(name: "LGTMCoreTests", dependencies: ["LGTMCore", "LGTMCrypto"], exclude: ["Samples"]),
     ]
 )

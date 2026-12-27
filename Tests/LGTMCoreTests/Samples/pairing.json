@@ -1,0 +1,68 @@
+{
+  "public_key": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+  "credential": "prm_SzlomVsjq_KUXXs_pjrA8v7u2uiCaZIKXH3MitFAUCo",
+  "sequences": [
+    {"name": "fetched once it is there", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"do": "GET", "status": 204},
+      {"after": 20, "do": "PUT", "body": "sealed", "status": 204},
+      {"do": "GET", "status": 200, "returns": "sealed"},
+      {"do": "GET", "status": 200, "returns": "sealed"}
+    ]},
+    {"name": "used stays used, even after fetching", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"do": "PUT", "body": "first", "status": 204},
+      {"do": "GET", "status": 200, "returns": "first"},
+      {"do": "PUT", "body": "first", "status": 204},
+      {"do": "PUT", "body": "second", "status": 409, "error": "pairing_used"},
+      {"do": "GET", "status": 200, "returns": "first"}
+    ]},
+    {"name": "opening again keeps time and content", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"after": 100, "do": "POST", "status": 201, "expires_in": 500},
+      {"do": "PUT", "body": "sealed", "status": 204},
+      {"after": 1, "do": "POST", "status": 201, "expires_in": 499},
+      {"do": "GET", "status": 200, "returns": "sealed"}
+    ]},
+    {"name": "never opened", "steps": [
+      {"do": "GET", "status": 410, "error": "unknown_pairing"},
+      {"do": "PUT", "body": "sealed", "status": 410, "error": "unknown_pairing"},
+      {"do": "DELETE", "status": 204},
+      {"do": "POST", "status": 201, "expires_in": 600}
+    ]},
+    {"name": "cancelled stays closed", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"do": "DELETE", "status": 204},
+      {"do": "DELETE", "status": 204},
+      {"do": "GET", "status": 410, "error": "unknown_pairing"},
+      {"do": "PUT", "body": "sealed", "status": 410, "error": "unknown_pairing"},
+      {"do": "POST", "status": 410, "error": "unknown_pairing"}
+    ]},
+    {"name": "too late to cancel", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"do": "PUT", "body": "sealed", "status": 204},
+      {"do": "DELETE", "status": 409, "error": "pairing_used"},
+      {"do": "GET", "status": 200, "returns": "sealed"}
+    ]},
+    {"name": "last moment", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"after": 599, "do": "PUT", "body": "sealed", "status": 204},
+      {"after": 30, "do": "GET", "status": 200, "returns": "sealed"},
+      {"do": "PUT", "body": "sealed", "status": 204},
+      {"do": "PUT", "body": "other", "status": 409, "error": "pairing_used"},
+      {"do": "POST", "status": 410, "error": "unknown_pairing"},
+      {"after": 1, "do": "GET", "status": 410, "error": "unknown_pairing"}
+    ]},
+    {"name": "nobody came", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"after": 599, "do": "GET", "status": 204},
+      {"after": 1, "do": "GET", "status": 410, "error": "unknown_pairing"},
+      {"do": "PUT", "body": "sealed", "status": 410, "error": "unknown_pairing"}
+    ]},
+    {"name": "size", "steps": [
+      {"do": "POST", "status": 201, "expires_in": 600},
+      {"do": "PUT", "body": "", "status": 400, "error": "bad_request"},
+      {"do": "GET", "status": 204}
+    ]}
+  ]
+}

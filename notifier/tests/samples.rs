@@ -9,6 +9,7 @@ use lgtm_notifier::{
     keys::{SenderKey, base64_standard, base64url, sha256},
     memory::{AppMemory, Entry, Keeper, Memory, NotificationState, Status},
     message::{Checks, Content, Item, Notice},
+    pairing::{PairingKey, seal},
     settings::{Choice, FilterKind, LabelFilter, ReasonChoice, RepoLevel, Settings},
     setup_code::SetupCode,
     slot::{Slot, SlotError},
@@ -29,6 +30,8 @@ const SLOT: [u8; 32] = [3; 32];
 const SIGNING: [u8; 32] = [4; 32];
 /// The notifier.
 const SENDER: [u8; 32] = [5; 32];
+/// The key behind the QR code.
+const PAIRING: [u8; 32] = [6; 32];
 
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../Tests/LGTMCoreTests/Samples")
@@ -115,6 +118,7 @@ fn state() -> State {
         catalog: Some(Catalog { reasons: reasons.into(), labels: labels.map(str::to_owned).into() }),
         used_settings: Some(7),
         misunderstood: true,
+        pairing: None,
     }
 }
 /// The notifier never reads one. This shows that it would write the same.
@@ -161,6 +165,17 @@ fn memory_from_the_published_notifier() {
     assert_eq!(read("everything"), memory());
 }
 
+/// The app seals it, the notifier opens it. The relay has to find the same mailbox.
+#[test]
+fn pairing_from_swift() {
+    let key = PairingKey::from_bytes(PAIRING);
+    assert!(key.open(&sample("pairing-v1.bin")) == Some(code()));
+    assert!(PairingKey::from_bytes(SENDER).open(&sample("pairing-v1.bin")).is_none());
+    let relay: Value = serde_json::from_slice(&sample("pairing.json")).unwrap();
+    let public = lgtm_notifier::keys::from_base64url(relay["public_key"].as_str().unwrap()).unwrap();
+    assert_eq!(relay["credential"], format!("prm_{}", base64url(sha256(&[b"push-relay/v1/pairing\0", &public[..]].concat()))));
+}
+
 // MARK: From Rust
 
 fn item() -> Content {
@@ -201,6 +216,11 @@ fn memory() -> Memory {
     }
 }
 
+fn pairing() -> Value {
+    let key = PairingKey::from_bytes(PAIRING);
+    json!({"line": key.line(), "mark": key.mark(), "mailbox": key.mailbox()})
+}
+
 /// `RustSampleTests.swift` reads the same files. This one makes sure that the notifier still writes what is in there.
 #[test]
 fn still_written_the_same_way() {
@@ -213,6 +233,8 @@ fn still_written_the_same_way() {
     assert_eq!(Settings::open(&sample("rust/settings-v1.bin"), &code()).unwrap(), settings());
     let expected = json!({"fingerprint": code().fingerprint(), "collapseID": code().collapse_id("example/web#12 ready"), "sender": base64_standard(&sender.id())});
     assert_eq!(serde_json::from_slice::<Value>(&sample("rust/derived.json")).unwrap(), expected);
+    assert!(PairingKey::from_bytes(PAIRING).open(&sample("rust/pairing-v1.bin")) == Some(code()));
+    assert_eq!(serde_json::from_slice::<Value>(&sample("rust/pairing.json")).unwrap(), pairing());
 }
 
 /// Only for a new format, into the folder in `SAMPLES`: `cargo test --test samples -- --ignored write`
@@ -228,5 +250,7 @@ fn write() {
     put("message-item-v1.bin", item().seal(&c.address, AT, &public_key()).unwrap());
     put("memory.json", json::sorted(&memory()));
     put("settings-v1.bin", Slot::Settings.seal(json::sorted(&settings()), &SLOT, &SenderKey::from_bytes(SIGNING)).unwrap());
+    put("pairing-v1.bin", seal(&c.text(), &PairingKey::from_bytes(PAIRING).line()).unwrap());
+    put("pairing.json", json::sorted(&pairing()));
     put("derived.json", json::sorted(&json!({"fingerprint": c.fingerprint(), "collapseID": c.collapse_id("example/web#12 ready"), "sender": base64_standard(&sender.id())})));
 }

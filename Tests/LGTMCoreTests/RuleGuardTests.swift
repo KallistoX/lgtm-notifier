@@ -82,7 +82,7 @@ import Testing
             guard let o = v as? [String: Any] else { return [] }
             return o.values.reduce(into: Set(o.keys)) { $0.formUnion(keys($1)) }
         }
-        for file in CaseTests.files {
+        for file in CaseTests.all {
             let o = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: repoFolder.appending(path: "cases/\(file)"))) as? [String: Any])
             for c in try #require(o["cases"] as? [[String: Any]]) + [o["common"] as? [String: Any] ?? [:]] {
                 if file.hasPrefix("notifying/") {

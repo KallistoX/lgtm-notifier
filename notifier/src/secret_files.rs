@@ -22,6 +22,10 @@ impl SecretFiles {
     pub fn setup_code(&self) -> Result<SetupCode, Problem> {
         SetupCode::parse(&self.read(SecretFile::SetupCode)?).ok_or(Problem::BadSetupCode)
     }
+    /// Also `true` if it is only unreadable. An empty one does not count.
+    pub fn has_setup_code(&self) -> bool {
+        !matches!(self.read(SecretFile::SetupCode), Err(Problem::MissingFile(_) | Problem::EmptyFile(_)))
+    }
     pub fn token(&self) -> Result<String, Problem> {
         // A line break in the middle would end up in the request header.
         Some(self.read(SecretFile::Token)?).filter(|t| t.bytes().all(|b| b.is_ascii_graphic())).ok_or(Problem::BadToken)

@@ -114,6 +114,17 @@ impl Memory {
     }
 }
 
+/// Only the notifier may read it. First next to it and then renamed: A crash in between leaves the old one.
+pub fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
+    let mut new = file.as_os_str().to_owned();
+    new.push(".new");
+    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+    // Left over from a crash, it could have other permissions.
+    f.set_permissions(Permissions::from_mode(0o600))?;
+    f.write_all(content)?;
+    fs::rename(&new, file)
+}
+
 /// The one place that reads and writes the file.
 pub struct Keeper {
     file: PathBuf,
@@ -135,13 +146,7 @@ impl Keeper {
         let result = f(&mut self.memory);
         let content = json::sorted(&self.memory);
         if self.written.as_ref() != Some(&content) {
-            // First next to it and then renamed: A crash in between leaves the old one.
-            let new = self.file.with_extension("json.new");
-            let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-            // Left over from a crash, it could have other permissions.
-            file.set_permissions(Permissions::from_mode(0o600))?;
-            file.write_all(&content)?;
-            fs::rename(&new, &self.file)?;
+            write_private(&self.file, &content)?;
             self.written = Some(content);
         }
         Ok(result)

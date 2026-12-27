@@ -1,10 +1,8 @@
 import Foundation
 import Testing
 @testable import LGTMCore
-@testable import LGTMNotifier
 
-/// Written by the notifier in Rust, see `notifier/tests/samples.rs`. The app has to read what it sends, and the notifier in Swift its memory, so that people
-/// can go back.
+/// Written by the notifier, see `notifier/tests/samples.rs`. The app has to read what it sends.
 @Suite(.crypto) struct RustSampleTests {
     private static let folder = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Samples")
     private func sample(_ name: String) throws -> Data { try Data(contentsOf: Self.folder.appending(path: name)) }
@@ -49,46 +47,5 @@ import Testing
     @Test func settings() throws {
         let theirs = try code().settings(sample("rust/settings-v1.bin")), ours = try code().settings(sample("settings-v1.bin"))
         #expect(theirs == ours && !theirs.misunderstood)
-    }
-
-    @Test func derivedNames() throws {
-        let d = try derived(), c = try code()
-        #expect(d["fingerprint"] == c.fingerprint && d["collapseID"] == c.collapseID("example/web#12 ready"))
-    }
-
-    /// The same content as in `memory/everything.json`, which Swift wrote and Rust reads.
-    @Test func memory() throws {
-        let theirs = try JSONDecoder().decode(Memory.self, from: sample("rust/memory.json")), ours = try everything()
-        #expect(theirs.state == ours.state && theirs.account == 7 && theirs.accessReported && theirs.healthyUntil == ours.healthyUntil)
-        let a = try #require(theirs.app)
-        #expect(try a.code == code().fingerprint && a.key.id == Data(base64Encoded: #require(derived()["sender"])) && a.number == 7 && a.welcomed && a.announced)
-        // Down to the last digit of the times.
-        func object(_ m: Memory) throws -> Data { try JSONEncoder().encode(m) }
-        #expect(try losesNothing(object(theirs), sample("memory/everything.json")) && losesNothing(sample("memory/everything.json"), object(theirs)))
-    }
-
-    private func everything() throws -> Memory {
-        func date(_ d: Double) -> Date { Date(timeIntervalSinceReferenceDate: d) }
-        func entry(_ s: [String: NotificationState.Status]) -> NotificationState.Entry {
-            .init(sha: "0123456789abcdef", since: date(819_692_800.123_456_7), seen: date(819_692_860), labels: ["Kind/Bug", "größer"], statuses: s, allowed: ["ready", "red"], automatic: true)
-        }
-        // `NotificationState` only lets itself be read. The parts are encoded one by one, so the form is still Swift's.
-        struct State: Encodable { let last: Date, pulls: [String: NotificationState.Entry], complete, unseen: Set<String> }
-        struct App: Encodable { let code: String, key: [String: Data], number: Int, welcomed, announced: Bool }
-        struct Whole: Encodable { let state: State, account: Int, accessReported: Bool, healthyUntil: Date, app: App }
-        let whole = try Whole(
-            state: State(last: date(819_692_860.987_654_3), pulls: [
-                "example/web#12": entry(["new": .known, "ready": .waiting(date(819_692_800.000_000_1)), "red": .sent]), "example/web#13": entry([:]),
-            ], complete: ["example/web"], unseen: ["example/infra", "other"]),
-            account: 7, accessReported: true, healthyUntil: date(819_694_660.5),
-            app: App(code: code().fingerprint, key: ["key": sender], number: 7, welcomed: true, announced: true))
-        return try JSONDecoder().decode(Memory.self, from: JSONEncoder().encode(whole))
-    }
-
-    /// Only for a new format: writes `memory/everything.json` again, into the folder in `LGTM_SAMPLES`.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LGTM_SAMPLES"] != nil)) func write() throws {
-        let e = JSONEncoder()
-        e.outputFormatting = .sortedKeys
-        try e.encode(everything()).write(to: URL(filePath: #require(ProcessInfo.processInfo.environment["LGTM_SAMPLES"])).appending(path: "everything.json"))
     }
 }

@@ -15,10 +15,9 @@ use std::{
 #[derive(Default)]
 struct Result {
     pulls: usize,
-    sequences: usize,
     settings: usize,
-    /// Pull requests, sequences, settings.
-    different: [Vec<String>; 3],
+    /// Pull requests, settings.
+    different: [Vec<String>; 2],
     fields: BTreeMap<String, usize>,
 }
 
@@ -36,18 +35,17 @@ fn decides_like_swift() {
     let mut all = Result::default();
     for r in results {
         all.pulls += r.pulls;
-        all.sequences += r.sequences;
         all.settings += r.settings;
         all.different.iter_mut().zip(r.different).for_each(|(a, b)| a.extend(b));
         r.fields.into_iter().for_each(|(k, n)| *all.fields.entry(k).or_default() += n);
     }
     let n: usize = all.different.iter().map(Vec::len).sum();
-    println!("\nCOMPARED {} pull requests, {} sequences, {} settings: {n} different", all.pulls, all.sequences, all.settings);
+    println!("\nCOMPARED {} pull requests, {} settings: {n} different", all.pulls, all.settings);
     // The shortest ones are the easiest to understand.
     all.different.iter_mut().for_each(|d| d.sort_by_key(String::len));
     let examples: Vec<&str> = all.different.iter().flat_map(|d| d.iter().take(2)).map(String::as_str).collect();
     assert!(n == 0, "Swift and Rust decide differently. These belong into cases/, with what is right:\n\n{}", examples.join("\n\n"));
-    assert!(all.pulls >= 5000 && all.sequences >= all.pulls / 20 && all.settings >= 100);
+    assert!(all.pulls >= 5000 && all.settings >= 100);
     // As often as this, every field that is asked for has to be there.
     let enough = all.pulls / 200;
     let unknown: BTreeSet<String> = asked().into_iter().filter(|f| all.fields.get(f).copied().unwrap_or(0) < enough).collect();
@@ -63,22 +61,17 @@ fn compare(lines: &[&str]) -> Result {
             r.settings += 1;
             let read = Settings::read(s.to_string().as_bytes()).expect("readable settings");
             if read.misunderstood || !loses_nothing(&serde_json::to_value(&read).unwrap(), s) {
-                r.different[2].push(format!("The app knows something in the settings that is not known here: {s}"));
+                r.different[1].push(format!("The app knows something in the settings that is not known here: {s}"));
             }
             continue;
         }
-        let is_sequence = c.contains_key("looks");
-        if is_sequence {
-            r.sequences += 1;
-        } else {
-            r.pulls += 1;
-            for root in ["pull", "checks", "files", "reviews", "rules", "branch"] {
-                c.get(root).into_iter().for_each(|v| present(v, root, &mut r.fields));
-            }
+        r.pulls += 1;
+        for root in ["pull", "checks", "files", "reviews", "rules", "branch"] {
+            c.get(root).into_iter().for_each(|v| present(v, root, &mut r.fields));
         }
         let found = differences(c, &Object::new());
         if !found.is_empty() {
-            r.different[usize::from(is_sequence)].push(format!("{}\n{line}", found.join("\n")));
+            r.different[0].push(format!("{}\n{line}", found.join("\n")));
         }
     }
     r

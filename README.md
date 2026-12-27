@@ -165,7 +165,7 @@ What it knows is in one file, `/state/state.json`. It opens no port. `lgtm-notif
 
 The notifier is in Rust, in [`notifier/`](notifier/). How a notification leaves it is behind `Channel`, so another way can be added without touching the rest.
 
-The app is in Swift and takes `LGTMCore` from here: reading pull requests, deciding what they are waiting for, and encryption. `LGTMNotifier` is the old notifier in Swift. It is no longer in the image and will be removed.
+The app is in Swift and takes `LGTMCore` from here: reading pull requests, deciding what they are waiting for, and encryption.
 
 `LGTMCore` depends on no other package. On Apple systems it encrypts with CryptoKit. Linux has none, so there `LGTMCrypto` adds [swift-crypto](https://github.com/apple/swift-crypto), and a program calls `useCrypto(LinuxCrypto())` first. An app that only uses `LGTMCore` does not even download it.
 
@@ -195,16 +195,19 @@ podman build --format docker --target rust-tests -t localhost/lgtm-rust-tests -f
 podman run --rm --network none localhost/lgtm-rust-tests
 ```
 
+With `-e WITH_GITEA=1` it also starts a real Gitea. That takes about a minute longer.
+
 ### The rules
 
-App and notifier have to decide alike when a pull request is ready and when there is a notification. That is in `Sources/LGTMCore/Rules/` for Swift, in `notifier/src/rules/` for Rust, and nowhere else. Whoever changes a rule changes it in both languages, in the same pull request. The CI is red if one of these finds something:
+App and notifier have to decide alike when a pull request is ready. That is in `Sources/LGTMCore/Rules/` for Swift, in `notifier/src/rules/` for Rust, and nowhere else. When there is a notification is only decided in Rust. Whoever changes a rule changes it in both languages, in the same pull request. The CI is red if one of these finds something:
 
 | Check | Red if |
 |---|---|
 | The files in [`cases/`](cases/README.md) | something else comes out in one of the languages, or a case has a field that nobody knows |
-| Random comparison: `ComparisonTests`, `compare.sh` | the two languages disagree about one of 5,000 invented pull requests, 250 sequences over several days or 300 settings. Before a new version it is four times as many. Every word and every number from the rules of both languages is built in. The commit decides which ones get invented, so a run can be repeated |
+| Random comparison: `ComparisonTests`, `compare.sh` | the two languages disagree about one of 5,000 invented pull requests or 300 settings. Before a new version it is four times as many. Every word and every number from the rules of both languages is built in. The commit decides which ones get invented, so a run can be repeated |
 | List of fields, part of the comparison and of the cases | a rule asks for a field of Gitea that the invented answers do not have, or for finding pull requests one that no case in `cases/reading/` has |
 | `notifier/tests/sparing.rs` | in one of 100 invented sequences, before a new version 400, loading only what changed finds something else than loading everything |
+| `notifier/tests/real_gitea.rs` | the same, while a real Gitea goes through everything that can happen to a pull request. Only before a new version, and with `WITH_GITEA=1` |
 | `RuleGuardTests` | a field that decides something is used outside of the rules |
 
 If the comparison finds a difference, it prints it in the form of a case. Decide what is right, fix the other language, and put it into `cases/`. The comparison by hand, after Swift has written down what it decided:
@@ -234,7 +237,7 @@ tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe ghcr.
 
 Please open an issue at [KallistoX/lgtm](https://github.com/KallistoX/lgtm/issues), the same place as for the app.
 
-Development happens on our own Gitea. This repository gets one commit for each version, and the tag starts [the workflow](.github/workflows/release.yml): every test with a real Gitea, the image for x86 and ARM, the whole path with each of the two images, a scan for known holes, and only then the image gets its version. How to take part: [CONTRIBUTING.md](CONTRIBUTING.md).
+Development happens on our own Gitea. This repository gets one commit for each version, and the tag starts [the workflow](.github/workflows/release.yml): the tests of the notifier, the image for x86 and ARM, the whole path with each of the two images, a scan for known holes, and only then the image gets its version. How to take part: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Language
 

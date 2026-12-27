@@ -16,6 +16,7 @@ use lgtm_notifier::{
     keys::{SenderKey, base64url, from_base64url, random},
     memory::Keeper,
     notifier::Notifier,
+    pairing::Paired,
     problem::Problem,
     secret_files::SecretFile,
     settings::{Choice, LabelFilter, ReasonChoice, Settings},
@@ -208,7 +209,14 @@ impl Rig {
     }
 
     fn config(&self) -> Config {
-        Config { interval: 60, internal_address: None, ca_file: None, secrets: self.folder.join("secrets"), state: self.folder.join("state") }
+        Config {
+            interval: 60,
+            internal_address: None,
+            ca_file: None,
+            relay: lgtm_notifier::server::Server::parse("relay.test").unwrap(),
+            secrets: self.folder.join("secrets"),
+            state: self.folder.join("state"),
+        }
     }
     fn notifier(&self) -> Notifier {
         let log = self.log.clone();
@@ -775,6 +783,104 @@ fn another_setup_code() {
     assert_ne!(all.first(), all.last());
 }
 
+// MARK: Set up with a QR code
+
+impl Rig {
+    /// What `lgtm-notifier pair` leaves behind.
+    fn pair(&self, mark: &str) {
+        Paired { code: SetupCode::parse(&self.code()).unwrap(), mark: mark.into(), at: self.now.unix() }.write(&self.config().state).unwrap();
+    }
+    fn without_file() -> Self {
+        let r = Self::new();
+        fs::remove_file(r.folder.join("secrets/setup-code")).unwrap();
+        r
+    }
+}
+
+#[test]
+fn starts_as_soon_as_it_is_paired() {
+    let mut r = Rig::without_file();
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    assert!(r.said().contains("secrets/setup-code is missing"));
+    // An empty file is as good as none.
+    r.write("setup-code", " \n");
+    r.pair("one");
+    r.rounds(&mut n, 1);
+    assert_eq!((r.arrived(), r.told("pairing")), (vec!["set-up".to_owned()], json!("one")));
+    // Still the same one after a restart.
+    let mut again = r.notifier();
+    r.rounds(&mut again, 1);
+    assert_eq!((r.arrived().len(), r.told("pairing")), (0, json!("one")));
+}
+
+#[test]
+fn a_second_time_with_the_same_iphone() {
+    let mut r = Rig::without_file();
+    r.pair("one");
+    let mut n = r.notifier();
+    r.rounds(&mut n, 2);
+    let before = r.states();
+    r.pair("two");
+    r.rounds(&mut n, 1);
+    // The app waits for this one, so it comes at once.
+    assert_eq!((r.states(), r.told("pairing")), (before + 1, json!("two")));
+    r.rounds(&mut n, 5);
+    assert_eq!((r.states(), r.arrived()), (before + 1, vec!["set-up".to_owned()]));
+}
+
+#[test]
+fn the_file_comes_before_the_qr_code() {
+    let mut r = Rig::new();
+    r.pair("one");
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    assert_eq!((r.arrived(), r.told("pairing")), (vec!["set-up".to_owned()], Value::Null));
+    // Something wrong in there does not count as missing.
+    r.write("setup-code", "nonsense");
+    r.rounds(&mut n, 1);
+    assert!(r.said().contains("does not hold a complete setup code"));
+}
+
+/// The other one still runs and writes to the same place.
+#[test]
+fn says_it_again_until_the_app_has_seen_it() {
+    let mut r = Rig::without_file();
+    r.choose_with(Some(vec![9; 32]), |_| {});
+    r.pair("one");
+    let mut n = r.notifier();
+    r.rounds(&mut n, 10);
+    assert_eq!((r.states(), r.told("pairing"), r.arrived()), (10, json!("one"), vec!["new-sender".to_owned()]));
+    // After a quarter of an hour, nobody is looking any more. A restart does not change that.
+    r.rounds(&mut n, 10);
+    assert_eq!(r.states(), 14);
+    let mut n = r.notifier();
+    r.rounds(&mut n, 30);
+    assert_eq!(r.states(), 15);
+    // Looking more often does not mean saying it more often.
+    r.pair("two");
+    for _ in 0..12 {
+        r.now = r.now + 15.0;
+        n.round(r.now);
+    }
+    assert_eq!((r.states(), r.told("pairing")), (18, json!("two")));
+}
+
+#[test]
+fn another_iphone_with_a_qr_code() {
+    let mut r = Rig::without_file();
+    r.pair("one");
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.relay().phone = Phone::new();
+    r.choose(|_| {});
+    r.pair("two");
+    r.rounds(&mut n, 1);
+    assert_eq!((r.arrived(), r.told("pairing")), (vec!["set-up".to_owned(), "set-up".to_owned()], json!("two")));
+    let all = r.senders();
+    assert_ne!(all.first(), all.last());
+}
+
 // MARK: Files and log
 
 #[test]
@@ -918,33 +1024,4 @@ fn every_access_error_has_a_word() {
     assert!(access_errors().into_iter().map(Problem::Access).all(|p| p.trouble().is_some() && !p.text().is_empty()));
     let text = Problem::Access(AccessError::TooOld("1.26\n<b>x".into())).text();
     assert!(!text.contains('\n') && !text.contains('<'));
-}
-
-/// Until the image starts this notifier. None of the old tests may get lost on the way.
-#[test]
-fn every_test_of_the_swift_notifier_has_a_counterpart() {
-    let elsewhere = [
-        // Against the finished image, with a real Gitea.
-        ("with_a_real_gitea", "tools/end-to-end/run.sh", "gitea-probe"),
-        ("reads_files_from_other_versions", "notifier/src/memory.rs", "fn a_damaged_part_leaves_the_others()"),
-        ("adds_the_own_one_to_the_usual_ones", "notifier/src/authorities.rs", "fn says_what_is_wrong()"),
-        ("rejects_the_wrong_file", "notifier/src/authorities.rs", "fn says_what_is_wrong()"),
-        ("defaults", "notifier/src/config.rs", "fn defaults()"),
-        ("values", "notifier/src/config.rs", "fn values()"),
-        ("rejects", "notifier/src/config.rs", "fn rejects()"),
-    ];
-    let (swift, own) = (repo_file("Tests/LGTMCoreTests/NotifierTests.swift"), repo_file("notifier/tests/notifier.rs"));
-    let mut count = 0;
-    let mut is_test = false;
-    for line in swift.lines() {
-        is_test |= line.trim_start().starts_with("@Test");
-        let Some((_, rest)) = line.split_once("func ").filter(|_| is_test) else { continue };
-        is_test = false;
-        count += 1;
-        let name: String = rest.split('(').next().unwrap().chars().flat_map(|c| if c.is_uppercase() { vec!['_', c.to_ascii_lowercase()] } else { vec![c] }).collect();
-        let is_here = own.contains(&format!("fn {name}()"));
-        let is_there = elsewhere.iter().find(|(n, ..)| *n == name).is_some_and(|(_, file, what)| repo_file(file).contains(what));
-        assert!(is_here || is_there, "no counterpart for {name}");
-    }
-    assert_eq!(count, 41);
 }

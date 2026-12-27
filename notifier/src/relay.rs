@@ -5,11 +5,13 @@ use crate::{
     http::{Answer, Client},
     json,
     keys::base64url,
+    pairing::PairingKey,
     server::Server,
     setup_code::DeliveryAddress,
     slot::Slot,
 };
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use ureq::http::Method;
 
 /// What the relay refuses. The word in its answer counts, not the status.
@@ -25,6 +27,10 @@ pub enum RelayError {
     UnknownAddress,
     /// The relay no longer sends anything for the app this iPhone has.
     UnknownApp,
+    /// The mailbox is gone, or was never there.
+    UnknownPairing,
+    /// Something is in the mailbox already.
+    PairingUsed,
     RateLimited {
         after: Option<i64>,
     },
@@ -44,6 +50,8 @@ impl RelayError {
             Ok("unknown_address") => Self::UnknownAddress,
             Ok("unknown_app") => Self::UnknownApp,
             Ok("too_large") => Self::TooLarge,
+            Ok("unknown_pairing") => Self::UnknownPairing,
+            Ok("pairing_used") => Self::PairingUsed,
             Ok("rate_limited") => Self::RateLimited { after: a.header("Retry-After").and_then(|h| h.parse().ok()) },
             Ok("internal") => Self::Outage,
             Ok("apns_unavailable") => Self::AppleUnreachable,
@@ -80,8 +88,11 @@ pub struct Relay {
 
 impl Relay {
     pub fn new(server: &Server, address: &DeliveryAddress, authorities: &Authorities, environment: impl Fn(&str) -> Option<String>) -> Result<Self, RelayError> {
+        Self::with(server, &address.text(), authorities, environment)
+    }
+    fn with(server: &Server, credential: &str, authorities: &Authorities, environment: impl Fn(&str) -> Option<String>) -> Result<Self, RelayError> {
         let client = Client::new(&server.base, authorities, environment).map_err(|_| RelayError::Unreachable)?;
-        Ok(Self { client, authorization: format!("Bearer {}", address.text()) })
+        Ok(Self { client, authorization: format!("Bearer {credential}") })
     }
 
     /// `lifetime`: how many seconds Apple keeps trying if the device cannot be reached. A later notification with the same `collapse_id` replaces this one.
@@ -115,6 +126,38 @@ impl Relay {
     }
 }
 
+/// Holds the sealed setup code from the app until the notifier fetches it. Exists for ten minutes at most.
+pub struct Mailbox(Relay);
+
+impl Mailbox {
+    const PATH: &str = "/v1/pairing";
+    const LONGEST: i64 = 3600;
+
+    pub fn new(server: &Server, key: &PairingKey, authorities: &Authorities, environment: impl Fn(&str) -> Option<String>) -> Result<Self, RelayError> {
+        Relay::with(server, &key.mailbox(), authorities, environment).map(Self)
+    }
+    /// Returns how long it will be there. Changes nothing if it is there already.
+    pub fn open(&self) -> Result<Duration, RelayError> {
+        #[derive(Deserialize)]
+        struct Opened {
+            expires_in: i64,
+        }
+        // Without any body, `ureq` would announce one of unknown length.
+        let a = self.0.ask(Method::POST, Self::PATH, &[], Some(b""), &[201])?;
+        let o: Opened = serde_json::from_slice(&a.body).map_err(|_| RelayError::Unreadable)?;
+        Ok(Duration::from_secs(o.expires_in.clamp(0, Self::LONGEST) as u64))
+    }
+    /// `None`: nobody has used it yet.
+    pub fn fetch(&self) -> Result<Option<Vec<u8>>, RelayError> {
+        let a = self.0.ask(Method::GET, Self::PATH, &[], None, &[200, 204])?;
+        Ok((a.status == 200).then_some(a.body))
+    }
+    /// `PairingUsed`: too late.
+    pub fn cancel(&self) -> Result<(), RelayError> {
+        self.0.ask(Method::DELETE, Self::PATH, &[], None, &[204]).map(drop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +171,8 @@ mod tests {
             (409, r#"{"error":"device_unregistered"}"#, RelayError::DeviceUnregistered),
             (409, r#"{"error":"device_blocked"}"#, RelayError::Blocked),
             (409, r#"{"error":"address_blocked"}"#, RelayError::Blocked),
+            (410, r#"{"error":"unknown_pairing"}"#, RelayError::UnknownPairing),
+            (409, r#"{"error":"pairing_used"}"#, RelayError::PairingUsed),
             (413, r#"{"error":"too_large"}"#, RelayError::TooLarge),
             (429, r#"{"error":"rate_limited"}"#, RelayError::RateLimited { after: Some(7) }),
             (500, r#"{"error":"internal"}"#, RelayError::Outage),

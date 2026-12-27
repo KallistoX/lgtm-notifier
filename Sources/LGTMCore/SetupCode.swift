@@ -24,12 +24,6 @@ public struct SetupCode: Hashable, Sendable {
 }
 
 extension SetupCode {
-    /// Tells whether it is still the same code, without revealing it.
-    package var fingerprint: String { sha256(Data(text.utf8)).base64url }
-    /// Notifications with the same value replace each other. Relay and Apple see it, so it must not say what it is about. Two notifiers with the same code
-    /// arrive at the same one.
-    package func collapseID(_ subject: String) -> String { crypto.derivedKey(from: slotKey, info: Data("lgtm/collapse/v1/\(subject)".utf8)).base64url }
-
     package init?(text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.hasPrefix(Self.prefix), let d = Data(base64url: String(t.dropFirst(Self.prefix.count))),

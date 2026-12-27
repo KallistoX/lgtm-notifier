@@ -73,10 +73,13 @@ pub fn with_one_between(root: &Certificate) -> (Certificate, Certificate) {
 pub fn authority() -> Certificate {
     certificate("Own authority", false, Some(true), VALID, None)
 }
+pub fn pem(c: &Certificate) -> Vec<u8> {
+    c.x509.to_pem().unwrap()
+}
 /// As someone would write it into the file for `CA_FILE`.
 pub fn trusting(c: &Certificate) -> Authorities {
     let f = std::env::temp_dir().join(format!("lgtm-{}.crt", lgtm_notifier::keys::base64url(lgtm_notifier::keys::random::<9>())));
-    std::fs::write(&f, c.x509.to_pem().unwrap()).unwrap();
+    std::fs::write(&f, pem(c)).unwrap();
     let a = Authorities::with_own(&f).unwrap();
     std::fs::remove_file(f).unwrap();
     a
@@ -166,6 +169,10 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 impl Request {
+    /// Without a connection.
+    pub fn made(method: &str, path: &str, credential: &str, body: &str) -> Self {
+        Self::read(&format!("{method} {path} HTTP/1.1\r\nAuthorization: Bearer {credential}\r\n\r\n{body}"))
+    }
     fn read(text: &str) -> Self {
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         let mut line = head.split(' ');

@@ -5,7 +5,7 @@ Gitea.
 http on 8081, only for the test itself: what has arrived at one of the relays, what the app has stored, and what the notifier there asked
 Gitea for.
 """
-import base64, hashlib, http.client, json, re, ssl, threading
+import base64, hashlib, http.client, json, re, ssl, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.Lock()
@@ -13,6 +13,56 @@ relays = {name: {"messages": [], "states": [], "asked": []} for name in ("relay.
 # Which relay each address talked to last, because a request to Gitea does not say whose it is.
 callers = {}
 settings, gitea = None, None
+
+
+class Mailboxes:
+    """For pairing. The sequences from push-relay say whether they answer like the real ones."""
+
+    def __init__(self):
+        self.all = {}
+
+    def answer(self, method, who, body, now):
+        self.all = {k: m for k, m in self.all.items() if now < m["ends"] + (30 if m["content"] else 0)}
+        m = self.all.get(who)
+        gone = 410, {"error": "unknown_pairing"}
+        if method == "POST":
+            if m is None:
+                m = self.all[who] = {"ends": now + 600, "content": b"", "cancelled": False}
+            return gone if m["cancelled"] or now >= m["ends"] else (201, {"expires_in": int(m["ends"] - now)})
+        if method == "PUT" and not body:
+            return 400, {"error": "bad_request"}
+        if method == "PUT" and len(body) > 4096:
+            return 413, {"error": "too_large"}
+        if method == "DELETE":
+            if m and m["content"]:
+                return 409, {"error": "pairing_used"}
+            if m:
+                m["cancelled"] = True
+            return 204, b""
+        if m is None or m["cancelled"]:
+            return gone
+        if method == "GET":
+            return (200, m["content"]) if m["content"] else (204, b"")
+        if m["content"] not in (b"", body):
+            return 409, {"error": "pairing_used"}
+        m["content"] = body
+        return 204, b""
+
+
+def check_mailboxes(path):
+    with open(path) as f:
+        sample = json.load(f)
+    for q in sample["sequences"]:
+        boxes, now = Mailboxes(), 0
+        for step in q["steps"]:
+            now += step.get("after", 0)
+            status, content = boxes.answer(step["do"], sample["credential"], step.get("body", "").encode(), now)
+            wanted = {k: step[k] for k in ("error", "expires_in") if k in step} or step.get("returns", "").encode()
+            assert (status, content) == (step["status"], wanted), (q["name"], step, status, content)
+
+
+check_mailboxes("/pairing.json")
+mailboxes = Mailboxes()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -59,6 +109,13 @@ class Outside(Handler):
         body = self.body()
         if name not in relays:
             return self.refuse(404, "not_found")
+        if self.path == "/v1/pairing":
+            who = self.headers.get("Authorization") or ""
+            if not re.fullmatch(r"Bearer prm_[A-Za-z0-9_-]{43}", who):
+                return self.refuse(400, "bad_credentials")
+            with lock:
+                status, content = mailboxes.answer(self.command, who, body, time.monotonic())
+            return self.answer(status, content if isinstance(content, bytes) else json.dumps(content).encode())
         if not re.fullmatch(r"Bearer pra_[A-Za-z0-9_-]{43}", self.headers.get("Authorization") or ""):
             return self.refuse(400, "bad_credentials")
         what = f"{self.command} {self.path}"
@@ -96,6 +153,9 @@ class Inside(Handler):
         with lock:
             if self.path == "/settings":
                 settings = body
+            elif self.path.startswith("/pairing/"):
+                status, content = mailboxes.answer("PUT", "Bearer " + self.path.removeprefix("/pairing/"), body, time.monotonic())
+                return self.answer(status, content if isinstance(content, bytes) else json.dumps(content).encode())
             else:
                 gitea = int(body)
         self.answer(204)
