@@ -175,6 +175,14 @@ fn the_mailboxes_are_like_the_real_ones() {
 }
 
 #[test]
+fn a_longer_interval_takes_longer() {
+    let mut r = Rig::new();
+    r.config.interval = 90;
+    let (result, printed) = r.pair(Screen::Terminal { size: Some((80, 24)) }, |line, _| r.hand_over(line, &code("git.example")));
+    assert!(result.is_ok() && printed.matches("It takes up to 2 minutes").count() == 1 && printed.contains("After that it takes up to 2 minutes"), "{printed}");
+}
+
+#[test]
 fn connected() {
     let r = Rig::new();
     let c = code("Git.Example:8443");
@@ -190,7 +198,9 @@ fn connected() {
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     // Nothing else is left, and the memory of the running notifier was not touched.
     assert_eq!(fs::read_dir(&r.config.state).unwrap().count(), 1);
-    assert!(printed.contains("Connected to https://git.example:8443.") && printed.contains("within 60 seconds") && printed.contains("Delete the token"));
+    assert!(printed.contains("Connected to https://git.example:8443.") && printed.contains("Delete the token"));
+    // Otherwise someone closes LGTM too early and thinks that it did not work.
+    assert!(printed.contains("After that it takes about a minute") && printed.contains("Leave LGTM open. It takes about a minute"));
     // The mailbox stays as it is, so that a second phone hears that it was too late.
     assert_eq!(r.asked("DELETE"), 0);
     // Not even whoever started it gets to see the setup code.

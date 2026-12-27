@@ -103,10 +103,19 @@ impl Pair<'_> {
         let paired = Paired { code, mark: key.mark(), at: Date::now().unix() };
         paired.write(&self.config.state).map_err(|_| Refusal::Problem(Problem::StateFolder))?;
         (self.print)(&format!(
-            "\nConnected to {}.\nThe notifier starts to use it within {} seconds.\n\nIf that is not your Gitea, someone else was faster than you. Delete the token of the notifier in your Gitea right now, create a new one and run this again.",
-            gitea.base, self.config.interval
+            "\nConnected to {}.\nLeave LGTM open. It takes {} until it says so too.\n\nIf that is not your Gitea, someone else was faster than you. Delete the token of the notifier in your Gitea right now, create a new one and run this again.",
+            gitea.base,
+            self.duration()
         ));
         Ok(gitea)
+    }
+
+    /// Until the notifier has looked for the setup code and told the app about it. Without this it looks as if it had not worked.
+    fn duration(&self) -> String {
+        match self.config.interval {
+            ..=60 => "about a minute".into(),
+            n => format!("up to {} minutes", n.unsigned_abs().div_ceil(60)),
+        }
     }
 
     fn show(&self, line: &str, time: Duration) {
@@ -119,7 +128,8 @@ impl Pair<'_> {
             _ => true,
         };
         if fits {
-            print("In LGTM on your iPhone, open Settings > Notifications > Sender and scan this QR code there. The camera app cannot use it.\n");
+            print("In LGTM on your iPhone, open Settings > Notifications > Sender and scan this QR code there. The camera app cannot use it.");
+            print(&format!("After that it takes {} until LGTM is connected.\n", self.duration()));
             code.lines.iter().for_each(|l| print(l));
         } else {
             let (columns, rows) = (code.width, height(code.width.max(80)));
