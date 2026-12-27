@@ -105,7 +105,7 @@ impl Problem {
         match self {
             Self::BadSetting { name, expected } => format!("{name} has a value that does not work. It has to be {expected}. Change it and start the notifier again."),
             Self::MissingFile(SecretFile::SetupCode) => {
-                "secrets/setup-code is missing. Create the file and paste the setup code from LGTM into it. If you want ntfy instead, create secrets/ntfy-url.".into()
+                "Not connected to LGTM yet. If you want ntfy instead, create secrets/ntfy-url. For LGTM, run this next to compose.yaml: docker compose exec lgtm-notifier /lgtm-notifier pair".into()
             }
             Self::MissingFile(f) => format!("secrets/{} is missing. Create the file and paste {} into it.", f.name(), content(f)),
             Self::EmptyFile(f) => format!("secrets/{} is empty. Paste {} into it.", f.name(), content(f)),
@@ -119,7 +119,7 @@ impl Problem {
             }
             Self::GiteaUnreachable(why) => format!("Cannot read from Gitea ({why}). Trying again."),
             Self::OnlyForNtfy(name) => {
-                format!("{name} only counts with ntfy. Everything else is set in LGTM. Remove it from compose.yaml, or replace secrets/setup-code with secrets/ntfy-url.")
+                format!("{name} only counts with ntfy. Everything else is set in LGTM. Remove it from compose.yaml. If you want ntfy instead, create secrets/ntfy-url, and delete secrets/setup-code if it is there.")
             }
             Self::NtfyUnreachable(why) => format!("Cannot send through ntfy ({why}). Trying again."),
             _ => self.fixed_text().into(),
@@ -137,7 +137,7 @@ impl Problem {
             Self::Access(AccessError::MissingScopes) => "The token may do too little. Create one with exactly read:repository and read:issue and put it into secrets/gitea-token.",
             Self::Access(AccessError::PublicOnly) => "The token only sees public repositories. Create one for all repositories and put it into secrets/gitea-token.",
             Self::Access(AccessError::NotGitea) => "There is no Gitea at the address, or something in front of it answers instead.",
-            Self::Access(AccessError::InvalidAddress) => "The address of Gitea in the setup code does not work. Create a new setup code in LGTM.",
+            Self::Access(AccessError::InvalidAddress) => "The address of Gitea in the setup code does not work. Create a new setup code in LGTM and connect again.",
             Self::GiteaCertificate => "Cannot connect to Gitea securely, probably because of its certificate. If you have your own certificate authority, set CA_FILE.",
             Self::GiteaWrongName => {
                 "Cannot connect to Gitea securely, probably because of its certificate (it does not list this name as a subject alternative name). If you have your own certificate authority, set CA_FILE."
@@ -145,7 +145,7 @@ impl Problem {
             Self::RelayUnreachable => "Cannot reach the relay. Without it nothing can be sent. Trying again.",
             Self::RelayBlocked => "The relay has blocked this device. Asking again once a day.",
             Self::SettingsMissing => "LGTM has not stored any settings yet. Open the app on your iPhone.",
-            Self::SettingsUnreadable => "Cannot read the settings from LGTM. Open the app on your iPhone. If that does not help, create a new setup code there.",
+            Self::SettingsUnreadable => "Cannot read the settings from LGTM. Open the app on your iPhone. If that does not help, create a new setup code there and connect again.",
             Self::SettingsTooNew => "LGTM is newer than this notifier. Update the notifier.",
             Self::TwoWays => "secrets/ holds both setup-code and ntfy-url. Delete the one you do not want. Until then nothing is sent.",
             Self::MissingAddress => "GITEA_URL is missing. With ntfy, the address of your Gitea belongs into compose.yaml, for example https://git.example.com",

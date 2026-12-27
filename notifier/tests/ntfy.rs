@@ -511,7 +511,7 @@ fn both_ways_or_none() {
     assert!(r.said().contains("secrets/ntfy-url is missing"));
     let mut n = r.notifier_with(&[]);
     r.rounds(&mut n, 1);
-    assert!(r.said().contains("secrets/setup-code is missing"));
+    assert!(r.said().contains("Not connected to LGTM yet"));
 }
 
 #[test]

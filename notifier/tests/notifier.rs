@@ -699,7 +699,7 @@ fn missing_and_empty_files() {
     fs::remove_file(r.folder.join("secrets/setup-code")).unwrap();
     r.rounds(&mut n, 1);
     assert_eq!(requests(&r), (0, 0));
-    assert!(r.said().contains("secrets/setup-code is missing") && !r.is_healthy());
+    assert!(r.said().contains("Not connected to LGTM yet") && !r.is_healthy());
     r.write("setup-code", "lgtm-notifier://1/abc");
     r.rounds(&mut n, 1);
     assert_eq!(requests(&r), (0, 0));
@@ -803,7 +803,7 @@ fn starts_as_soon_as_it_is_paired() {
     let mut r = Rig::without_file();
     let mut n = r.notifier();
     r.rounds(&mut n, 1);
-    assert!(r.said().contains("secrets/setup-code is missing"));
+    assert!(r.said().contains("Not connected to LGTM yet"));
     // An empty file is as good as none.
     r.write("setup-code", " \n");
     r.pair("one");

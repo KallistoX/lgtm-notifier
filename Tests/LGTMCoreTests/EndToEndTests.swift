@@ -214,7 +214,7 @@ private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(
         }
 
         _ = try await host("up")
-        try await wait("1 asks for a setup code") { try await host("log").contains("PROBLEM: secrets/setup-code is missing") }
+        try await wait("1 asks for a setup code") { try await host("log").contains(/PROBLEM: Not connected to LGTM yet\..* docker compose exec lgtm-notifier \/lgtm-notifier pair/) }
         let screen = try await host("pair"), line = try #require(screen.split(separator: "\n").first { $0.hasPrefix("lgtm-notifier://") })
         // No colors without a terminal. Compose may add colored lines of its own.
         let picture = screen.split(separator: "\n").filter { $0.contains("▀") }

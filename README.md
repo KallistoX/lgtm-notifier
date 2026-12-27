@@ -17,7 +17,7 @@ One notifier uses one of the two ways. For both, start two with a folder each.
 
 You need Gitea 1.27 or newer, reachable over https, and a machine with Docker or Podman and Compose. This is the way with LGTM.
 
-1. **On your iPhone:** in LGTM, open Settings > Notifications and turn them on. Then open "Sender" there and tap "Share setup code".
+1. **On your iPhone:** in LGTM, open Settings > Notifications and turn them on.
 2. **In Gitea:** open Settings > Applications and generate a token. Give it access to all repositories, and exactly two permissions: **repository: Read** and **issue: Read**. The notifier refuses a token that may do more.
 3. **On the machine:** create a folder with this `compose.yaml`
 
@@ -34,18 +34,37 @@ You need Gitea 1.27 or newer, reachable over https, and a machine with Docker or
      state:
    ```
 
-   and two files next to it. Paste each one, press Enter, then Ctrl+D:
+   and a file with the token next to it. Paste it, press Enter, then Ctrl+D:
 
    ```bash
    mkdir -m 755 secrets
    cat > secrets/gitea-token
-   cat > secrets/setup-code
    ```
-4. **Start it:** `docker compose up -d`
 
-"Notifications ready" arrives on your iPhone within a minute. If it does not, `docker compose logs` says why.
+   Then start it: `docker compose up -d`
+4. **Connect both:** this shows a QR code.
 
-Both files are secret. With the setup code someone can send you notifications and see the names of your repositories. So keep the folder out of Git, and close it to others with `chmod 700 .`. The folder `secrets` itself has to stay open, because the notifier does not run as root.
+   ```bash
+   docker compose exec lgtm-notifier /lgtm-notifier pair
+   ```
+
+   In LGTM, open Settings > Notifications > Sender, tap "Pair a sender" and scan it there. The camera app cannot use it. If your terminal is on the iPhone itself, copy the line below the QR code and paste it in the same place.
+
+**Leave LGTM open. It takes about a minute** until it says "Connected" and "Notifications ready" arrives. If nothing happens, `docker compose logs` says why. If there is no "Pair a sender", update LGTM.
+
+Only show the QR code to your own iPhone. It works once and for ten minutes. The command then names the Gitea it is connected to. If that is not yours, someone else was faster, and the command says what to do.
+
+The token is secret, and so is the volume, because it holds the setup code from LGTM. With that, someone can send you notifications and see the names of your repositories. So keep the folder out of Git, and close it to others with `chmod 700 .`. The folder `secrets` itself has to stay open, because the notifier does not run as root.
+
+### Without a QR code
+
+If you set up your machines from files, leave out step 4. In LGTM, open Settings > Notifications > Sender, tap "Share setup code", and put the code into a second file. Paste it, press Enter, then Ctrl+D:
+
+```bash
+cat > secrets/setup-code
+```
+
+It is used within a minute, and it is as secret as the token. As long as there is something in this file, it counts, and a QR code does not.
 
 ## Set up with ntfy
 
@@ -116,14 +135,17 @@ Ask me where it should run, and whether I want the notifications in LGTM or
 through ntfy.
 
 1. Create the folder and compose.yaml as in the README. Keep the folder out of Git.
-2. Create the files in secrets/ empty. Tell me what belongs in each one and how
-   to paste it in myself. Then wait until I say I'm done.
+2. Create the files in secrets/ empty, but no setup-code. Tell me what belongs in
+   each one and how to paste it in myself. Then wait until I say I'm done.
 3. Never open, print or copy these files, and never ask me in this chat for what
    belongs in them. If I paste something from them here anyway, tell me to revoke
    it and create a new one.
 4. Start it, read the log and fix what it reports. The Gitea token needs exactly
    read:repository and read:issue, never more.
-5. Tell me what you set up, and how to update and remove it.
+5. For LGTM: run the command that shows the QR code in the background, show me the
+   QR code and the line below it, and tell me where to scan it. It waits for ten
+   minutes. Then tell me which Gitea it names.
+6. Tell me what you set up, and how to update and remove it.
 
 Don't change anything in Gitea and don't open any ports.
 ```
@@ -138,7 +160,7 @@ The notifier runs on your machine and is open source. You can check what it send
 
 It encrypts every notification before it leaves your machine, and only your iPhone can decrypt it. It then passes through our relay and Apple. The relay is not open source, so what it keeps is something you have to trust us on. The content is not.
 
-- **The relay sees** that you use LGTM, which device it is, when something is sent, whether two notifications belong together, when your notifier runs, and the internet addresses of your iPhone and your notifier. If the notifier runs next to your Gitea, that may be the same address. It also stores two encrypted notes: your settings and the notifier's state.
+- **The relay sees** that you use LGTM, which device it is, when something is sent, whether two notifications belong together, when your notifier runs, and the internet addresses of your iPhone and your notifier. If the notifier runs next to your Gitea, that may be the same address. It also stores two encrypted notes: your settings and the notifier's state. While you connect with a QR code, it holds your setup code for up to ten minutes, encrypted so that only your notifier can open it.
 - **It cannot see** the text, the repository, your account or which Gitea you use.
 - **The notifier can only read.** It checks the token when it starts and every hour. It cannot merge, and a notification never merges anything either: the app reads the pull request from Gitea itself.
 - **It opens no port.** It only makes connections of its own, to your Gitea and to the relay, or to your ntfy server.
@@ -176,6 +198,7 @@ networks:
 
 | The log says | What to do |
 |---|---|
+| `Not connected to LGTM yet` | Run the command from the log and scan the QR code [in LGTM](#set-up). For ntfy, create `secrets/ntfy-url` |
 | `secrets/… is missing`, `is empty` | Paste what the line names into that file. No restart needed |
 | `The notifier may not read secrets/…` | Run the command from the log. On Fedora and other systems with SELinux, also write `./secrets:/secrets:ro,z` in `compose.yaml` |
 | `secrets/setup-code does not hold a complete setup code` | Share it again from LGTM. It is one long line |
@@ -184,14 +207,14 @@ networks:
 | `The token may do more than it should`, `may do too little`, `only sees public repositories` | Generate a new one as described under [Set up](#set-up) |
 | `Gitea … is too old` | Update Gitea to 1.27 or newer |
 | `There is no Gitea at the address` | Check whether something in front of Gitea answers instead, for example a login page |
-| `The address of Gitea in the setup code does not work` | Create a new setup code in LGTM |
+| `The address of Gitea in the setup code does not work` | Create a new setup code in LGTM and [connect again](#set-up) |
 | `Cannot read from Gitea` | Usually passes on its own. The pauses get longer, up to 15 minutes |
 | `Cannot connect to Gitea securely` | Set `CA_FILE` if you have your own certificate authority. If the line mentions a `subject alternative name`, the certificate has the name of your Gitea only in the old field `CN`, or is for another name. Create one that lists it: `subjectAltName=DNS:git.example.com` |
 | `CA_FILE does not work` | The line says what is wrong with the file. Restart afterwards |
 | `… has a value that does not work` | Correct it in `compose.yaml` and run `docker compose up -d` |
 | `The notifier cannot write to its state folder` | Check the volume for `/state` |
 | `Cannot reach the relay` | Usually passes on its own. If not, check whether the machine can reach the internet |
-| `The relay has blocked this device` | Create a new setup code in LGTM. If that does not help, [open an issue](https://github.com/KallistoX/lgtm/issues) |
+| `The relay has blocked this device` | Create a new setup code in LGTM and [connect again](#set-up). If that does not help, [open an issue](https://github.com/KallistoX/lgtm/issues) |
 | `LGTM has not stored any settings yet`, `Cannot read the settings from LGTM` | Open the app on your iPhone |
 | `LGTM is newer than this notifier` | [Update](#update-move-and-remove) the notifier |
 | `secrets/ holds both setup-code and ntfy-url` | Delete the one you do not want. No restart needed |
@@ -214,12 +237,12 @@ networks:
 
 - **Update:** `docker compose pull && docker compose up -d`. Nothing is sent twice.
 - **Move to another machine:** take the volume with you. It holds what was already sent, and the key by which LGTM recognizes your notifier.
-- **Switch between LGTM and ntfy:** replace `setup-code` with `ntfy-url` or the other way around, and change `environment:` with it. What is open at that moment is not reported again.
-- **The volume is gone:** start it anyway. With ntfy, that is all you have to do. LGTM asks you whether the new one may take over, and until you agree nothing is sent. The same happens if you start a second notifier with the same setup code.
+- **Switch between LGTM and ntfy:** to ntfy, create `ntfy-url` and delete `setup-code` if it is there. To LGTM, delete `ntfy-url` and connect as described under [Set up](#set-up). Change `environment:` with it. What is open at that moment is not reported again.
+- **The volume is gone:** start it anyway. With ntfy, that is all you have to do. If you connected with a QR code, do that again. With `secrets/setup-code`, LGTM asks you whether the new one may take over, and until you agree nothing is sent. The same happens if you start a second notifier with the same setup code.
 - **Coming from 1.0:** nothing to do, except in two cases. Since 1.1.0 the notifier is written in Rust instead of Swift.
   - If you use `CA_FILE`: the certificate of your Gitea has to list its name as `subjectAltName`. One that has it only in the old field `CN` no longer works, and the log says so.
   - `GITEA_INTERNAL_URL` with `http://` never goes through a proxy anymore.
-- **Back to 1.0:** write `image: ghcr.io/kallistox/lgtm-notifier:1.0.3` and run `docker compose up -d`. It continues with the same volume, and nothing is sent twice. 1.0 does not get any fixes.
+- **Back to 1.0:** write `image: ghcr.io/kallistox/lgtm-notifier:1.0.3` and run `docker compose up -d`. It continues with the same volume, and nothing is sent twice. It cannot use a QR code, so it needs the [setup code in a file](#without-a-qr-code). 1.0 does not get any fixes.
 - **Remove:** `docker compose down -v`, delete the folder, delete the token in Gitea, and turn notifications off in LGTM, or delete the token in ntfy.
 
 ## Build it yourself
