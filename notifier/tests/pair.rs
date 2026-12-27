@@ -7,13 +7,14 @@ mod net;
 
 use lgtm_notifier::{
     authorities::Authorities,
-    config::Config,
+    config::{Config, NtfyOptions},
     http::Client,
     keys::{base64url, random},
     pair::{Pair, Refusal, Screen},
     pairing::{Paired, seal},
     problem::Problem,
     relay::RelayError,
+    secret_files::SecretFile,
     server::Server as Address,
     setup_code::{DeliveryAddress, SetupCode},
 };
@@ -78,6 +79,7 @@ impl Rig {
             relay: Address::parse(&format!("localhost:{}", relay.port)).unwrap(),
             secrets: folder.join("secrets"),
             state: folder.join("state"),
+            ntfy: NtfyOptions::default(),
         };
         let file = folder.join("ca.crt");
         fs::write(&file, net::pem(&ca)).unwrap();
@@ -246,12 +248,16 @@ fn the_file_comes_first() {
     };
     // Also if it is of no use.
     fs::write(&file, "nonsense").unwrap();
-    assert_eq!(refused(), Err(Refusal::FileInTheWay));
-    assert!(Refusal::FileInTheWay.text().contains("secrets/setup-code"));
+    assert_eq!(refused(), Err(Refusal::FileInTheWay(SecretFile::SetupCode)));
+    assert!(Refusal::FileInTheWay(SecretFile::SetupCode).text().contains("secrets/setup-code"));
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
-    assert_eq!(refused(), Err(Refusal::FileInTheWay));
+    assert_eq!(refused(), Err(Refusal::FileInTheWay(SecretFile::SetupCode)));
     fs::remove_dir(&file).unwrap();
+    let ntfy = r.config.secrets.join("ntfy-url");
+    fs::write(&ntfy, "https://ntfy.sh/a").unwrap();
+    assert_eq!(refused(), Err(Refusal::FileInTheWay(SecretFile::NtfyUrl)));
+    fs::remove_file(ntfy).unwrap();
     // An empty one does not count.
     fs::write(&file, " \n").unwrap();
     assert!(r.pair(Screen::Pipe, |line, _| r.hand_over(line, &code("git.example"))).0.is_ok());

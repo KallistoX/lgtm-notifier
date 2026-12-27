@@ -4,6 +4,7 @@
 # Builds for the machine it runs on. Another one: `--platform linux/arm64`. The compiler is then emulated, which takes about ten times as long.
 # `--target gitea-probe` builds the image for the tests instead, see README.md.
 ARG GITEA=28.5.0@sha256:619803f3608fee9d3689e7747343f09ca341230a0c32122740802609b097fa3d
+ARG NTFY=v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
 
 # Swift's compiler and packages, for the tests of LGTMCore and for the person in tools/end-to-end.
 FROM --platform=$BUILDPLATFORM docker.io/library/swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 AS packages
@@ -14,6 +15,7 @@ RUN mkdir -p Sources/LGTMCore/Resources Sources/LGTMCrypto Tests/LGTMCoreTests/S
     && swift package resolve --disable-dependency-cache --force-resolved-versions
 
 FROM docker.io/gitea/gitea:${GITEA} AS gitea
+FROM docker.io/binwiederhier/ntfy:${NTFY} AS ntfy
 
 # Swift and a real Gitea in one image. It runs without a network, so everything has to be here already.
 FROM packages AS gitea-probe
@@ -45,7 +47,9 @@ FROM rust AS rust-tests
 RUN apk add --no-cache bash cargo-deny git make perl && rustup component add clippy rustfmt
 COPY --from=gitea /app/gitea/gitea /usr/local/bin/gitea
 RUN gitea --version
-ENV LGTM_GITEA=/usr/local/bin/gitea
+COPY --from=ntfy /usr/bin/ntfy /usr/local/bin/ntfy
+RUN ntfy serve --help > /dev/null
+ENV LGTM_GITEA=/usr/local/bin/gitea LGTM_NTFY=/usr/local/bin/ntfy
 WORKDIR /build/notifier
 ENV CARGO_PROFILE_DEV_DEBUG=0
 COPY notifier/Cargo.toml notifier/Cargo.lock ./
@@ -59,7 +63,7 @@ COPY README.md ../
 COPY notifier ./
 RUN find src -name '*.rs' -exec touch {} +
 # With what Swift has decided in /comparison, it compares as well. WITH_GITEA=1 also runs the tests that start a real Gitea.
-CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -e /comparison ]; then ../tools/drift-check/compare.sh /comparison; fi; if [ -n \"${WITH_GITEA:-}\" ]; then cargo test --offline --locked --test real_gitea -- --ignored --nocapture; fi"]
+CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test real_ntfy -- --ignored; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -e /comparison ]; then ../tools/drift-check/compare.sh /comparison; fi; if [ -n \"${WITH_GITEA:-}\" ]; then cargo test --offline --locked --test real_gitea -- --ignored --nocapture; fi"]
 
 FROM rust AS build
 RUN apk add --no-cache make perl

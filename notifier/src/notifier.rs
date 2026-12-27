@@ -2,15 +2,16 @@
 
 use crate::{
     authorities::Authorities,
-    channel::{AppChannel, Chosen, Delivery, Log, Message, Report, Sending},
+    channel::{AppChannel, Channel, Chosen, Delivery, Log, Message, Report, Sending},
     config::Config,
     date::Date,
     gitea::{Account, Gitea},
-    memory::{AppMemory, Keeper, Memory, NotificationState},
+    memory::{AppMemory, Keeper, Memory, NotificationState, NtfyMemory},
+    ntfy::NtfyChannel,
     pairing::Paired,
     problem::Problem,
     rules::notifying::{Due, Reason},
-    secret_files::SecretFiles,
+    secret_files::{SecretFile, SecretFiles},
     settings::Choice,
     state::{Catalog, CatalogEntry},
 };
@@ -38,7 +39,7 @@ pub struct Notifier {
     files: SecretFiles,
     keeper: Keeper,
 
-    channel: Option<AppChannel>,
+    channel: Option<Channel>,
     /// With the token it was made for.
     gitea: Option<(String, Gitea)>,
     account: Option<Account>,
@@ -105,11 +106,11 @@ impl Notifier {
             regular
         })
     }
-    fn round_with(&mut self, channel: &mut AppChannel, regular: Date, now: Date) -> Result<Date, Problem> {
+    fn round_with(&mut self, channel: &mut Channel, regular: Date, now: Date) -> Result<Date, Problem> {
         match channel.choice(&mut self.keeper, now) {
             Chosen::Unavailable(p) => {
                 self.note(p, now);
-                channel.report(self.report(), &self.keeper, now);
+                channel.report(self.report(), self.problem.as_ref().map(|p| &p.0), &mut self.keeper, now);
             }
             Chosen::Off => {
                 self.problem = None;
@@ -127,7 +128,7 @@ impl Notifier {
                 if has_new_token || self.next_look.is_none_or(|n| now >= n) {
                     self.look(&choice, sending, channel, now);
                 }
-                channel.report(self.report(), &self.keeper, now);
+                channel.report(self.report(), self.problem.as_ref().map(|p| &p.0), &mut self.keeper, now);
                 let next = self.next_look.unwrap_or(now).max(now + SHORTEST_PAUSE);
                 return Ok(regular.min(next));
             }
@@ -138,19 +139,50 @@ impl Notifier {
     // Setup code and token
 
     /// Out of `self`, and it has to come back.
-    fn current_channel(&mut self) -> Result<AppChannel, Problem> {
+    fn current_channel(&mut self) -> Result<Channel, Problem> {
+        match (self.files.has(SecretFile::SetupCode), self.files.has(SecretFile::NtfyUrl)) {
+            (true, true) => Err(Problem::TwoWays),
+            (false, true) => self.ntfy_channel(),
+            _ => self.app_channel(),
+        }
+    }
+
+    fn ntfy_channel(&mut self) -> Result<Channel, Problem> {
+        let (topic, login) = (self.files.topic()?, self.files.login()?);
+        let gitea = self.config.ntfy.gitea.clone().ok_or(Problem::MissingAddress)?;
+        if let Some(c) = self.channel.take_if(|c| matches!(c, Channel::Ntfy(n) if n.is_for(&topic, login.as_ref()))) {
+            return Ok(c);
+        }
+        let fingerprint = topic.fingerprint();
+        self.change(|m| match &mut m.ntfy {
+            Some(n) if n.gitea == gitea.base && n.topic == fingerprint => {}
+            // Another topic for the same Gitea. What was sent stays sent.
+            Some(n) if n.gitea == gitea.base => *n = NtfyMemory::new(gitea.base.clone(), fingerprint),
+            _ => *m = Memory { ntfy: Some(NtfyMemory::new(gitea.base.clone(), fingerprint)), ..Memory::default() },
+        })?;
+        let new = NtfyChannel::new(topic, login, gitea, self.config.ntfy.clone(), &self.authorities, self.environment, self.log.clone())?;
+        self.start_over();
+        Ok(Channel::Ntfy(Box::new(new)))
+    }
+
+    fn app_channel(&mut self) -> Result<Channel, Problem> {
         // Before the token: Without the code there is nobody who could be told about it.
         let (code, pairing) = match self.files.setup_code() {
             Ok(code) => (code, None),
-            Err(p @ (Problem::MissingFile(_) | Problem::EmptyFile(_))) => {
-                let paired = Paired::read(&self.config.state).ok_or(p)?;
-                (paired.code, Some((paired.mark, Date::from_unix(paired.at as f64))))
-            }
+            Err(p @ (Problem::MissingFile(_) | Problem::EmptyFile(_))) => match Paired::read(&self.config.state) {
+                Some(paired) => (paired.code, Some((paired.mark, Date::from_unix(paired.at as f64)))),
+                // Whoever has set this wants ntfy, and only that file is not there yet.
+                None if self.config.ntfy.first.is_some() => return Err(self.files.topic().err().unwrap_or(p)),
+                None => return Err(p),
+            },
             Err(p) => return Err(p),
         };
-        if let Some(mut c) = self.channel.take_if(|c| c.code == code) {
+        if let Some(name) = self.config.ntfy.first {
+            return Err(Problem::OnlyForNtfy(name));
+        }
+        if let Some(Channel::App(mut c)) = self.channel.take_if(|c| matches!(c, Channel::App(a) if a.code == code)) {
             c.set_pairing(pairing);
-            return Ok(c);
+            return Ok(Channel::App(c));
         }
         let fingerprint = code.fingerprint();
         self.change(|m| {
@@ -161,18 +193,21 @@ impl Notifier {
         })?;
         let mut new = AppChannel::new(code, &self.authorities, self.environment, self.log.clone(), &self.version)?;
         new.set_pairing(pairing);
+        self.start_over();
+        Ok(Channel::App(Box::new(new)))
+    }
+    fn start_over(&mut self) {
         self.gitea = None;
         self.labels_read = None;
         self.next_look = None;
-        Ok(new)
     }
 
     /// For the token that is in the file now.
-    fn prepare_gitea(&mut self, channel: &AppChannel) -> Result<(), Problem> {
+    fn prepare_gitea(&mut self, channel: &Channel) -> Result<(), Problem> {
         let token = self.files.token()?;
         if self.gitea.as_ref().is_none_or(|(t, _)| *t != token) {
             self.gitea = None;
-            let base = self.config.internal_address.as_ref().unwrap_or(&channel.gitea.base);
+            let base = self.config.internal_address.as_ref().unwrap_or(&channel.gitea().base);
             let new = Gitea::new(base, &token, &self.authorities, self.environment, self.recheck)?;
             self.gitea = Some((token, new));
             self.account = None;
@@ -190,7 +225,7 @@ impl Notifier {
 
     // Gitea
 
-    fn look(&mut self, choice: &Choice, sending: Sending, channel: &mut AppChannel, now: Date) {
+    fn look(&mut self, choice: &Choice, sending: Sending, channel: &mut Channel, now: Date) {
         let Err(p) = self.try_look(choice, sending, channel, now) else { return };
         // Asking every minute with a token that does not work can look like an attack. A new one is used at once.
         if matches!(p, Problem::Access(_)) && p.needs_someone() {
@@ -203,7 +238,7 @@ impl Notifier {
             let _ = self.change(|m| m.access_reported = true);
         }
     }
-    fn try_look(&mut self, choice: &Choice, sending: Sending, channel: &mut AppChannel, now: Date) -> Result<(), Problem> {
+    fn try_look(&mut self, choice: &Choice, sending: Sending, channel: &mut Channel, now: Date) -> Result<(), Problem> {
         self.prepare_gitea(channel)?;
         if is_due(self.checked, CHECK_INTERVAL, now) {
             self.check(now)?;
@@ -218,18 +253,12 @@ impl Notifier {
         }
         let healthy_until = (sending != Sending::NeedsConsent).then(|| self.next_look.map_or(now, |n| n.max(now)) + GRACE);
         let catalog = self.catalog();
+        let healthy_before = self.keeper.memory.healthy_until;
         let outcome = self.change(|m| {
             m.access_reported = false;
             m.healthy_until = healthy_until;
             m.state.compare(&overview, choice, &catalog, now)
         })?;
-        if self.problem.take().is_some() {
-            (self.log)("Works again.");
-        }
-        // Until someone agrees it sends nothing, so it does not claim to run either.
-        if sending != Sending::NeedsConsent {
-            self.running(&format!("Open pull requests: {}.", overview.pulls.len()), now);
-        }
         if s.pause.is_none()
             && let Some(again) = outcome.look_again
         {
@@ -237,6 +266,18 @@ impl Notifier {
         }
         if sending == Sending::On && channel.deliver(Message::SetUp, &mut self.keeper, now) != Delivery::Later {
             self.deliver(&outcome.due, channel, now)?;
+        }
+        // Reading from Gitea is worth nothing if nobody hears about it.
+        if let Some(p) = channel.trouble().cloned() {
+            self.change(|m| m.healthy_until = healthy_before)?;
+            return Err(p);
+        }
+        if self.problem.take().is_some() {
+            (self.log)("Works again.");
+        }
+        // Until someone agrees it sends nothing, so it does not claim to run either.
+        if sending != Sending::NeedsConsent {
+            self.running(&format!("Open pull requests: {}.", overview.pulls.len()), now);
         }
         Ok(())
     }
@@ -275,7 +316,7 @@ impl Notifier {
         self.next_look = Some(now + doubled.max(after.unwrap_or(0).min(86_400) as f64));
     }
 
-    fn deliver(&mut self, due: &[Due], channel: &mut AppChannel, now: Date) -> Result<(), Problem> {
+    fn deliver(&mut self, due: &[Due], channel: &mut Channel, now: Date) -> Result<(), Problem> {
         if due.len() > MANY {
             let pulls: BTreeSet<&String> = due.iter().map(|d| &d.id).collect();
             let d = channel.deliver(Message::Several(pulls.len()), &mut self.keeper, now);

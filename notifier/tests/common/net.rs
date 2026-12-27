@@ -76,6 +76,9 @@ pub fn authority() -> Certificate {
 pub fn pem(c: &Certificate) -> Vec<u8> {
     c.x509.to_pem().unwrap()
 }
+pub fn key_pem(c: &Certificate) -> Vec<u8> {
+    c.key.private_key_to_pem_pkcs8().unwrap()
+}
 /// As someone would write it into the file for `CA_FILE`.
 pub fn trusting(c: &Certificate) -> Authorities {
     let f = std::env::temp_dir().join(format!("lgtm-{}.crt", lgtm_notifier::keys::base64url(lgtm_notifier::keys::random::<9>())));

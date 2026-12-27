@@ -1,10 +1,21 @@
 # lgtm-notifier
 
-Tells your iPhone when a pull request in your Gitea is waiting for you. You run it next to your own Gitea, and the notifications arrive in the LGTM app.
+Tells your phone when a pull request in your Gitea is waiting for you. You run it next to your own Gitea. The notifications arrive in the LGTM app, or through [ntfy](https://ntfy.sh).
+
+| | LGTM | ntfy |
+|---|---|---|
+| Works on | iPhone | iPhone, Android and in the browser |
+| Tapping opens | the pull request in LGTM | Gitea in the browser |
+| You choose what to hear about | in the app | in `compose.yaml` |
+| The text is | encrypted, only your iPhone can read it | readable for whoever runs the ntfy server |
+| Passes through | our relay and Apple | the ntfy server you choose |
+| Set up | [with LGTM](#set-up) | [with ntfy](#set-up-with-ntfy) |
+
+One notifier uses one of the two ways. For both, start two with a folder each.
 
 ## Set up
 
-You need Gitea 1.27 or newer, reachable over https, and a machine with Docker or Podman and Compose.
+You need Gitea 1.27 or newer, reachable over https, and a machine with Docker or Podman and Compose. This is the way with LGTM.
 
 1. **On your iPhone:** in LGTM, open Settings > Notifications and turn them on. Then open "Sender" there and tap "Share setup code".
 2. **In Gitea:** open Settings > Applications and generate a token. Give it access to all repositories, and exactly two permissions: **repository: Read** and **issue: Read**. The notifier refuses a token that may do more.
@@ -36,6 +47,63 @@ You need Gitea 1.27 or newer, reachable over https, and a machine with Docker or
 
 Both files are secret. With the setup code someone can send you notifications and see the names of your repositories. So keep the folder out of Git, and close it to others with `chmod 700 .`. The folder `secrets` itself has to stay open, because the notifier does not run as root.
 
+## Set up with ntfy
+
+1. **In the ntfy app:** subscribe to a topic. On a server without accounts, such as ntfy.sh, whoever knows its name can read your notifications and send some of their own. So take one that nobody can guess: `openssl rand -hex 16` makes one.
+2. **In Gitea:** generate a token as described in step 2 [above](#set-up).
+3. **On the machine:** create a folder with this `compose.yaml`, and write the address of your Gitea into it
+
+```yaml
+services:
+  lgtm-notifier:
+    image: ghcr.io/kallistox/lgtm-notifier:1
+    restart: unless-stopped
+    read_only: true
+    environment:
+      GITEA_URL: https://git.example.com
+    volumes:
+      - ./secrets:/secrets:ro
+      - state:/state
+volumes:
+  state:
+```
+
+and two files next to it. Paste each one, press Enter, then Ctrl+D:
+
+```bash
+mkdir -m 755 secrets
+cat > secrets/gitea-token
+cat > secrets/ntfy-url
+```
+
+`ntfy-url` is the address of the topic, for example `https://ntfy.sh/3f9c…`. It has to be https, and there is only one topic for each notifier.
+
+4. **If your ntfy server wants a login,** put it into a third file, `secrets/ntfy-token`. It holds an access token (`tk_…`), or a name and a password in the form `name:password`. A token is better, because you can delete it without changing the password. Someone who may only write to this one topic is enough:
+
+```bash
+ntfy user add lgtm-notifier
+ntfy access lgtm-notifier your-topic write-only
+ntfy token add lgtm-notifier
+```
+
+5. **Start it:** `docker compose up -d`
+
+"Notifications ready" arrives within a minute. If it does not, `docker compose logs` says why. Keep the folder to yourself as described [above](#set-up).
+
+**If you run ntfy yourself and have an iPhone,** write `upstream-base-url: https://ntfy.sh` into its `server.yml`. Otherwise notifications can take hours. The iPhone also has to reach your server at that moment, or it only shows "New message".
+
+What you want to hear about is set under `environment:`, and counts after `docker compose up -d`:
+
+| Name | What it does | Default |
+|---|---|---|
+| `GITEA_URL` | The address of your Gitea, as in the browser | required |
+| `DETAILS` | `neutral`: every notification only says that a pull request is waiting, and opens the list in Gitea. `full`: it names the repository, the number, the title and the state of the checks, and opens the pull request | `neutral` |
+| `EVENTS` | What to hear about, with commas in between: `ready` to merge, checks `failed`, `new` | `ready` |
+| `REPOS` | For single repositories: `owner/a=hidden, owner/b=mine, owner/c=all` | everything where you may merge, elsewhere only your own pull requests |
+| `AUTOMERGE_LABELS` | Pull requests with one of these labels get merged without you, so you only hear about them if something is wrong. With commas in between | none |
+
+There is no app that shows what is wrong, so the notifier sends that through ntfy as well: at once if someone has to do something, after an hour if Gitea does not answer, and then once a day until it is solved.
+
 ## Let your agent do it
 
 Paste this into your coding agent:
@@ -44,14 +112,15 @@ Paste this into your coding agent:
 Set up lgtm-notifier for me. Read its README first and follow it:
 https://github.com/KallistoX/lgtm-notifier
 
-Ask me where it should run.
+Ask me where it should run, and whether I want the notifications in LGTM or
+through ntfy.
 
 1. Create the folder and compose.yaml as in the README. Keep the folder out of Git.
 2. Create the files in secrets/ empty. Tell me what belongs in each one and how
    to paste it in myself. Then wait until I say I'm done.
-3. Never open, print or copy these files, and never ask me for the token or the
-   setup code in this chat. If I paste one here anyway, tell me to revoke it and
-   create a new one.
+3. Never open, print or copy these files, and never ask me in this chat for what
+   belongs in them. If I paste something from them here anyway, tell me to revoke
+   it and create a new one.
 4. Start it, read the log and fix what it reports. The Gitea token needs exactly
    read:repository and read:issue, never more.
 5. Tell me what you set up, and how to update and remove it.
@@ -72,11 +141,13 @@ It encrypts every notification before it leaves your machine, and only your iPho
 - **The relay sees** that you use LGTM, which device it is, when something is sent, whether two notifications belong together, when your notifier runs, and the internet addresses of your iPhone and your notifier. If the notifier runs next to your Gitea, that may be the same address. It also stores two encrypted notes: your settings and the notifier's state.
 - **It cannot see** the text, the repository, your account or which Gitea you use.
 - **The notifier can only read.** It checks the token when it starts and every hour. It cannot merge, and a notification never merges anything either: the app reads the pull request from Gitea itself.
-- **It opens no port.** It only makes connections of its own, to your Gitea and to the relay.
+- **It opens no port.** It only makes connections of its own, to your Gitea and to the relay, or to your ntfy server.
+
+**With ntfy,** nothing passes through us, and **nothing is encrypted by the notifier.** Whoever runs the ntfy server can read what you send. By default that is one neutral sentence and a link to your Gitea. Turn on `DETAILS: full` only on a server you trust. If you host ntfy yourself, iPhones are usually woken through ntfy.sh, which gets a message number and a hash, not the text.
 
 ## Settings
 
-What you want to hear about is set in the app. These are only needed in special cases. They belong under `environment:` in `compose.yaml`:
+What you want to hear about is set in the app, or [with ntfy](#set-up-with-ntfy) in `compose.yaml`. These are only needed in special cases, for both ways. They belong under `environment:` in `compose.yaml`:
 
 | Name | What it does | Default |
 |---|---|---|
@@ -101,11 +172,11 @@ networks:
 
 ## When something is wrong
 
-`docker compose logs` shows a line with `PROBLEM:` that says what to do. LGTM shows most of them too, under Settings > Notifications. Until it is solved, the line comes again every hour.
+`docker compose logs` shows a line with `PROBLEM:` that says what to do. LGTM shows most of them too, under Settings > Notifications, and with ntfy you get a notification. Until it is solved, the line comes again every hour.
 
 | The log says | What to do |
 |---|---|
-| `secrets/… is missing`, `is empty` | Paste the token or the setup code into that file. No restart needed |
+| `secrets/… is missing`, `is empty` | Paste what the line names into that file. No restart needed |
 | `The notifier may not read secrets/…` | Run the command from the log. On Fedora and other systems with SELinux, also write `./secrets:/secrets:ro,z` in `compose.yaml` |
 | `secrets/setup-code does not hold a complete setup code` | Share it again from LGTM. It is one long line |
 | `secrets/gitea-token does not hold a token` | The file may only hold the token, on a single line |
@@ -123,6 +194,15 @@ networks:
 | `The relay has blocked this device` | Create a new setup code in LGTM. If that does not help, [open an issue](https://github.com/KallistoX/lgtm/issues) |
 | `LGTM has not stored any settings yet`, `Cannot read the settings from LGTM` | Open the app on your iPhone |
 | `LGTM is newer than this notifier` | [Update](#update-move-and-remove) the notifier |
+| `secrets/ holds both setup-code and ntfy-url` | Delete the one you do not want. No restart needed |
+| `GITEA_URL is missing` | Write it into `compose.yaml` as described under [Set up with ntfy](#set-up-with-ntfy) |
+| `… only counts with ntfy` | With LGTM, all of that is set in the app. Remove the line from `compose.yaml` and run `docker compose up -d` |
+| `secrets/ntfy-url does not hold the address of a topic` | It has to be the whole address with https and the name of one topic, without a login in it. A few names, like `docs`, are taken by ntfy itself |
+| `secrets/ntfy-token does not hold a login` | The file holds an access token or `name:password`, on a single line |
+| `ntfy does not let the notifier send` | The login is missing or wrong, or it may not write to this topic. A new one in `secrets/ntfy-token` is used within a minute. After a change on the server, it can take an hour |
+| `There is no ntfy at the address` | Check the address, and whether something in front of ntfy answers instead, for example a login page |
+| `Cannot connect to ntfy securely` | Set `CA_FILE` if you have your own certificate authority |
+| `Cannot send through ntfy` | Usually passes on its own. What still applies then is sent later. If it says that ntfy takes no more messages, you may have reached its limit for today |
 
 **Watch it yourself.** Nobody tells you when the notifier itself stops, so monitor it like your other services:
 
@@ -134,12 +214,13 @@ networks:
 
 - **Update:** `docker compose pull && docker compose up -d`. Nothing is sent twice.
 - **Move to another machine:** take the volume with you. It holds what was already sent, and the key by which LGTM recognizes your notifier.
-- **The volume is gone:** start it anyway. LGTM asks you whether the new one may take over, and until you agree nothing is sent. The same happens if you start a second notifier with the same setup code.
+- **Switch between LGTM and ntfy:** replace `setup-code` with `ntfy-url` or the other way around, and change `environment:` with it. What is open at that moment is not reported again.
+- **The volume is gone:** start it anyway. With ntfy, that is all you have to do. LGTM asks you whether the new one may take over, and until you agree nothing is sent. The same happens if you start a second notifier with the same setup code.
 - **Coming from 1.0:** nothing to do, except in two cases. Since 1.1.0 the notifier is written in Rust instead of Swift.
   - If you use `CA_FILE`: the certificate of your Gitea has to list its name as `subjectAltName`. One that has it only in the old field `CN` no longer works, and the log says so.
   - `GITEA_INTERNAL_URL` with `http://` never goes through a proxy anymore.
 - **Back to 1.0:** write `image: ghcr.io/kallistox/lgtm-notifier:1.0.3` and run `docker compose up -d`. It continues with the same volume, and nothing is sent twice. 1.0 does not get any fixes.
-- **Remove:** `docker compose down -v`, delete the folder, delete the token in Gitea, and turn notifications off in LGTM.
+- **Remove:** `docker compose down -v`, delete the folder, delete the token in Gitea, and turn notifications off in LGTM, or delete the token in ntfy.
 
 ## Build it yourself
 
@@ -153,17 +234,17 @@ With Docker it is `docker build` without `--format docker`. To update, get the n
 
 Once a minute, one look:
 
-1. Read the token and the setup code from their files. A new token works without a restart.
-2. Ask the relay for the settings the app has stored there, encrypted. Without them nothing is sent.
+1. Read the files in `secrets`. A new token works without a restart.
+2. Ask the relay for the settings the app has stored there, encrypted. Without them nothing is sent. With ntfy, they are in `compose.yaml`.
 3. Load the open pull requests from Gitea, with a token that can only read. Checks and reviews are read every time, everything else only if Gitea says that it changed, and every 30 minutes to be safe.
-4. Compare them with what is known from last time, and send what is new, encrypted for this one iPhone.
+4. Compare them with what is known from last time, and send what is new, encrypted for this one iPhone, or as it is to ntfy.
 5. Leave a short state for the app, so that it can say when something is wrong.
 
 What it knows is in one file, `/state/state.json`. It opens no port. `lgtm-notifier health` tells the container whether it still works.
 
 ## Packages
 
-The notifier is in Rust, in [`notifier/`](notifier/). How a notification leaves it is behind `Channel`, so another way can be added without touching the rest.
+The notifier is in Rust, in [`notifier/`](notifier/). How a notification leaves it is behind `Channel`: `channel.rs` for LGTM, `ntfy.rs` for ntfy. Everything else does not know which one it is.
 
 The app is in Swift and takes `LGTMCore` from here: reading pull requests, deciding what they are waiting for, and encryption.
 
@@ -195,7 +276,7 @@ podman build --format docker --target rust-tests -t localhost/lgtm-rust-tests -f
 podman run --rm --network none localhost/lgtm-rust-tests
 ```
 
-With `-e WITH_GITEA=1` it also starts a real Gitea. That takes about a minute longer.
+They also send to a real ntfy, with and without a login. With `-e WITH_GITEA=1` they start a real Gitea as well. That takes about a minute longer.
 
 ### The rules
 
@@ -237,7 +318,7 @@ tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe ghcr.
 
 Please open an issue at [KallistoX/lgtm](https://github.com/KallistoX/lgtm/issues), the same place as for the app.
 
-Development happens on our own Gitea. This repository gets one commit for each version, and the tag starts [the workflow](.github/workflows/release.yml): the tests of the notifier, the image for x86 and ARM, the whole path with each of the two images, a scan for known holes, and only then the image gets its version. How to take part: [CONTRIBUTING.md](CONTRIBUTING.md).
+Development happens on our own Gitea. This repository gets one commit for each version. It first goes to the branch `candidate`, and [the workflow](.github/workflows/release.yml) runs the tests of the notifier, builds the image for x86 and ARM, goes the whole path with each of the two images and scans for known holes. Only if all of that is green, commit and image get their version. How to take part: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Language
 

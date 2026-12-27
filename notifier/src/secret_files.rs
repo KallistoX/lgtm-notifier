@@ -1,16 +1,24 @@
-use crate::{problem::Problem, setup_code::SetupCode};
+use crate::{
+    ntfy::{Login, Topic},
+    problem::Problem,
+    setup_code::SetupCode,
+};
 use std::{fs, io::ErrorKind, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretFile {
     Token,
     SetupCode,
+    NtfyUrl,
+    NtfyToken,
 }
 impl SecretFile {
     pub fn name(self) -> &'static str {
         match self {
             Self::Token => "gitea-token",
             Self::SetupCode => "setup-code",
+            Self::NtfyUrl => "ntfy-url",
+            Self::NtfyToken => "ntfy-token",
         }
     }
 }
@@ -23,8 +31,18 @@ impl SecretFiles {
         SetupCode::parse(&self.read(SecretFile::SetupCode)?).ok_or(Problem::BadSetupCode)
     }
     /// Also `true` if it is only unreadable. An empty one does not count.
-    pub fn has_setup_code(&self) -> bool {
-        !matches!(self.read(SecretFile::SetupCode), Err(Problem::MissingFile(_) | Problem::EmptyFile(_)))
+    pub fn has(&self, file: SecretFile) -> bool {
+        !matches!(self.read(file), Err(Problem::MissingFile(_) | Problem::EmptyFile(_)))
+    }
+    pub fn topic(&self) -> Result<Topic, Problem> {
+        Topic::parse(&self.read(SecretFile::NtfyUrl)?).ok_or(Problem::BadNtfyUrl)
+    }
+    /// `None`: the server does not need one.
+    pub fn login(&self) -> Result<Option<Login>, Problem> {
+        if !self.has(SecretFile::NtfyToken) {
+            return Ok(None);
+        }
+        Login::parse(&self.read(SecretFile::NtfyToken)?).ok_or(Problem::BadNtfyToken).map(Some)
     }
     pub fn token(&self) -> Result<String, Problem> {
         // A line break in the middle would end up in the request header.

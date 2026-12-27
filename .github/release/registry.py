@@ -3,6 +3,7 @@
 packed again. Lies in every public repo as .github/release/registry.py, the original is in our private repo for shared CI.
 
   registry.py images <name> <digest>             the image for each architecture: architecture, digest, image ID
+  registry.py digest <name> <image name>         what this name points to, for example candidate-<commit>
   registry.py names <name> <version> <digest>    sets X.Y.Z, X.Y and X; prints overtaken=... and latest=...
 
 Login: REGISTRY_USER and REGISTRY_TOKEN. `names` must never run twice at the same time for one repo.
@@ -130,6 +131,8 @@ def names(name, version, digest):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "images":
         images(*sys.argv[2:])
+    elif len(sys.argv) == 4 and sys.argv[1] == "digest":
+        print(Registry(sys.argv[2]).manifest(sys.argv[3])[2])
     elif len(sys.argv) == 5 and sys.argv[1] == "names" and re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[3]):
         names(*sys.argv[2:])
     else:

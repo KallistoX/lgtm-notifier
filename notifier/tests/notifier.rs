@@ -216,6 +216,7 @@ impl Rig {
             relay: lgtm_notifier::server::Server::parse("relay.test").unwrap(),
             secrets: self.folder.join("secrets"),
             state: self.folder.join("state"),
+            ntfy: lgtm_notifier::config::NtfyOptions::default(),
         }
     }
     fn notifier(&self) -> Notifier {
@@ -1010,6 +1011,17 @@ fn the_readme_knows_every_problem() {
         Problem::SettingsMissing,
         Problem::SettingsUnreadable,
         Problem::SettingsTooNew,
+        Problem::TwoWays,
+        Problem::OnlyForNtfy("X"),
+        Problem::MissingAddress,
+        Problem::MissingFile(SecretFile::NtfyUrl),
+        Problem::UnreadableFile(SecretFile::NtfyToken),
+        Problem::BadNtfyUrl,
+        Problem::BadNtfyToken,
+        Problem::NtfyRefused,
+        Problem::NotNtfy,
+        Problem::NtfyCertificate,
+        Problem::NtfyUnreachable(reason()),
     ]);
     let table: Vec<&str> = readme.lines().filter(|l| l.starts_with("| `")).flat_map(|l| l.split('`').skip(1).step_by(2)).collect();
     for text in all.iter().map(Problem::text) {

@@ -168,6 +168,18 @@ fn loads_hidden_ones_on_request() {
     assert_eq!(ids(&r.look_with(&c)), ["a/b#1", "e/f#1"]);
 }
 
+/// With ntfy someone types the names.
+#[test]
+fn hidden_however_it_is_spelled() {
+    let mut r = rig(fake::Gitea::new(["Big/Quiet", "e/f"].map(|n| (n, repo(pulls(1..=1))))));
+    let mut c = Choice::default();
+    c.repo_levels.insert("big/quiet".into(), RepoLevel::Hidden);
+    assert_eq!(ids(&r.look_with(&c)), ["e/f#1"]);
+    // Not twice either.
+    c.repo_levels.insert("big/quiet".into(), RepoLevel::All);
+    assert_eq!(ids(&r.look_with(&c)), ["Big/Quiet#1", "e/f#1"]);
+}
+
 #[test]
 fn labels_from_everywhere() {
     let labels = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect());

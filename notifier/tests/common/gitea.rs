@@ -89,7 +89,8 @@ impl Gitea {
             return page(r, vec![], Value::Array);
         };
         let mut hits = vec![];
-        for (i, (name, repo)) in self.repos.iter().enumerate().filter(|(_, (n, _))| n.starts_with(&format!("{owner}/"))) {
+        // Like the real one, it does not care about upper and lower case.
+        for (i, (name, repo)) in self.repos.iter().enumerate().filter(|(_, (n, _))| n.split('/').next().unwrap().eq_ignore_ascii_case(owner)) {
             for p in if only_changes { &repo.changed } else { &repo.pulls } {
                 let id = (i as i64 + 1) * 1000 + p["number"].as_i64().unwrap();
                 hits.push(json!({"id": id, "number": p["number"], "repository": {"full_name": name}, "state": p.get("state").unwrap_or(&json!("open"))}));

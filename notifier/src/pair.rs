@@ -11,7 +11,7 @@ use crate::{
     problem::Problem,
     qr,
     relay::{Mailbox, RelayError},
-    secret_files::SecretFiles,
+    secret_files::{SecretFile, SecretFiles},
     server::Server,
 };
 use std::{
@@ -49,8 +49,8 @@ pub struct Pair<'a> {
 /// Why nothing was connected. The setup code from before still counts then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// `secrets/setup-code` counts, so another one would never be used.
-    FileInTheWay,
+    /// What is in there counts, so another setup code would never be used.
+    FileInTheWay(SecretFile),
     Problem(Problem),
     Relay(RelayError),
     Expired,
@@ -66,7 +66,9 @@ pub enum Refusal {
 impl Refusal {
     pub fn text(&self) -> String {
         match self {
-            Self::FileInTheWay => "There is something in secrets/setup-code, and the notifier uses that. To use a QR code instead, delete that file and run this again.".into(),
+            Self::FileInTheWay(f) => {
+                format!("There is something in secrets/{}, and the notifier uses that. To use a QR code instead, delete that file and run this again.", f.name())
+            }
             Self::Problem(p) => p.text(),
             Self::Relay(RelayError::RateLimited { after }) => {
                 let minutes = after.unwrap_or(60).clamp(1, 86_400).unsigned_abs().div_ceil(60);
@@ -86,8 +88,10 @@ impl Refusal {
 impl Pair<'_> {
     /// Returns once the setup code is there for the notifier, with the Gitea in it.
     pub fn run(&self) -> Result<Server, Refusal> {
-        if SecretFiles(self.config.secrets.clone()).has_setup_code() {
-            return Err(Refusal::FileInTheWay);
+        for file in [SecretFile::SetupCode, SecretFile::NtfyUrl] {
+            if SecretFiles(self.config.secrets.clone()).has(file) {
+                return Err(Refusal::FileInTheWay(file));
+            }
         }
         let turn = Turn::take(self.config)?;
         let key = PairingKey::new();

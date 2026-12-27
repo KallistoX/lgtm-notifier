@@ -6,6 +6,7 @@ use crate::{
     keys::SenderKey,
     memory::{AppMemory, Keeper},
     message::{Content, Item, Notice},
+    ntfy::NtfyChannel,
     problem::Problem,
     relay::{Relay, RelayError, Stored},
     rules::notifying::Due,
@@ -75,6 +76,47 @@ pub struct Report {
     pub catalog: Catalog,
 }
 
+/// The way a notification leaves. Everything else does not know which one it is.
+pub enum Channel {
+    App(Box<AppChannel>),
+    Ntfy(Box<NtfyChannel>),
+}
+impl Channel {
+    pub fn gitea(&self) -> &Server {
+        match self {
+            Self::App(c) => &c.gitea,
+            Self::Ntfy(c) => &c.gitea,
+        }
+    }
+    /// What is chosen, asked before every look.
+    pub fn choice(&mut self, keeper: &mut Keeper, now: Date) -> Chosen {
+        match self {
+            Self::App(c) => c.choice(keeper, now),
+            Self::Ntfy(c) => c.choice(keeper, now),
+        }
+    }
+    pub fn deliver(&mut self, m: Message, keeper: &mut Keeper, now: Date) -> Delivery {
+        match self {
+            Self::App(c) => c.deliver(m, keeper, now),
+            Self::Ntfy(c) => c.deliver(m, keeper, now),
+        }
+    }
+    /// Why the last notification did not get through. The app hears about that in another way.
+    pub fn trouble(&self) -> Option<&Problem> {
+        match self {
+            Self::App(_) => None,
+            Self::Ntfy(c) => c.trouble(),
+        }
+    }
+    /// After each round, for whoever does not read the log.
+    pub fn report(&mut self, r: Report, problem: Option<&Problem>, keeper: &mut Keeper, now: Date) {
+        match self {
+            Self::App(c) => c.report(r, keeper, now),
+            Self::Ntfy(c) => c.report(problem, keeper, now),
+        }
+    }
+}
+
 struct Off {
     since: Date,
     next: Date,
@@ -133,7 +175,6 @@ impl AppChannel {
 
     // Settings
 
-    /// What is chosen, asked before every look.
     pub fn choice(&mut self, keeper: &mut Keeper, now: Date) -> Chosen {
         if let Some(off) = self.off.as_ref().filter(|o| now < o.next) {
             return if off.is_blocked { Chosen::Unavailable(Problem::RelayBlocked) } else { Chosen::Off };

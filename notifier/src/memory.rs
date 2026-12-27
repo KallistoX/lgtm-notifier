@@ -26,6 +26,8 @@ pub struct Memory {
     pub healthy_until: Option<Date>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<AppMemory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ntfy: Option<NtfyMemory>,
 }
 
 /// What is known about each pull request and has already been sent.
@@ -89,6 +91,36 @@ impl AppMemory {
     }
 }
 
+/// Only for the way through ntfy. Belongs to one Gitea and one topic.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NtfyMemory {
+    pub gitea: String,
+    /// `Topic::fingerprint`
+    pub topic: String,
+    /// Makes the values by which a notification replaces an earlier one.
+    pub key: SenderKey,
+    /// "Notifications ready" was sent.
+    pub welcomed: bool,
+    /// ntfy refused the last one, and it takes someone to change that.
+    pub is_broken: bool,
+    /// Something else is wrong right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Told>,
+}
+impl NtfyMemory {
+    pub fn new(gitea: String, topic: String) -> Self {
+        Self { gitea, topic, key: SenderKey::new(), welcomed: false, is_broken: false, told: None }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Told {
+    pub since: Date,
+    /// `None`: nobody has heard about it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Date>,
+}
+
 fn part<T: DeserializeOwned>(v: &Value) -> Option<T> {
     T::deserialize(v).ok()
 }
@@ -110,6 +142,7 @@ impl Memory {
                 welcomed: app["welcomed"].as_bool().unwrap_or(false),
                 announced: app["announced"].as_bool().unwrap_or(false),
             }),
+            ntfy: part(&v["ntfy"]),
         })
     }
 }
@@ -196,16 +229,17 @@ mod tests {
             access_reported: true,
             healthy_until: Some(Date(819_722_060.1)),
             app: Some(AppMemory { code: "c".into(), key: SenderKey::from_bytes([5; 32]), number: 4, welcomed: true, announced: true }),
+            ntfy: Some(NtfyMemory { told: Some(Told { since: Date(819_720_200.5), last: None }), ..NtfyMemory::new("https://git.test".into(), "f".into()) }),
         }
     }
 
     #[test]
     fn a_restart_loses_nothing() {
         let f = Folder::new();
-        let mut k = Keeper::new(&f.0);
+        let (mut k, full) = (Keeper::new(&f.0), full());
         assert_eq!(k.memory, Memory::default());
-        k.change(|m| *m = full()).unwrap();
-        assert_eq!(Keeper::new(&f.0).memory, full());
+        k.change(|m| *m = full.clone()).unwrap();
+        assert_eq!(Keeper::new(&f.0).memory, full);
     }
 
     /// A time off by one digit would look like another one.
@@ -230,25 +264,27 @@ mod tests {
 
     #[test]
     fn a_damaged_part_leaves_the_others() {
-        let whole: Value = serde_json::from_slice(&json::sorted(&full())).unwrap();
+        let full = full();
+        let whole: Value = serde_json::from_slice(&json::sorted(&full)).unwrap();
         let without = |path: &str, new: Value| {
             let mut v = whole.clone();
             *v.pointer_mut(path).unwrap() = new;
             Memory::read(v.to_string().as_bytes()).unwrap()
         };
-        assert_eq!(without("/state/pulls/example~1web#12/since", json!("?")), Memory { state: NotificationState::default(), ..full() });
-        assert_eq!(without("/state", json!(null)), Memory { state: NotificationState::default(), ..full() });
-        assert_eq!(without("/app/key", json!({"key": "AAAA"})), Memory { app: None, ..full() });
+        assert_eq!(without("/state/pulls/example~1web#12/since", json!("?")), Memory { state: NotificationState::default(), ..full.clone() });
+        assert_eq!(without("/state", json!(null)), Memory { state: NotificationState::default(), ..full.clone() });
+        assert_eq!(without("/app/key", json!({"key": "AAAA"})), Memory { app: None, ..full.clone() });
+        assert_eq!(without("/ntfy/key", json!({"key": "AAAA"})), Memory { ntfy: None, ..full.clone() });
         assert_eq!(without("/app/number", json!("?")).app.unwrap().number, 0);
         // Written by a later version, or by an older one.
         let mut other = whole.clone();
         other["later"] = json!({"x": 1});
         other["app"]["later"] = json!(1);
         other["app"].as_object_mut().unwrap().remove("welcomed");
-        let mut expected = full();
+        let mut expected = full.clone();
         expected.app.as_mut().unwrap().welcomed = false;
         assert_eq!(Memory::read(other.to_string().as_bytes()), Some(expected));
-        assert_eq!(without("/healthyUntil", json!("?")), Memory { healthy_until: None, ..full() });
+        assert_eq!(without("/healthyUntil", json!("?")), Memory { healthy_until: None, ..full.clone() });
         assert_eq!(Memory::read(b"{}"), Some(Memory::default()));
         assert_eq!([&b"{"[..], b"", b"[]", b"7"].map(Memory::read), [None, None, None, None]);
     }

@@ -31,6 +31,17 @@ pub enum Problem {
     SettingsMissing,
     SettingsUnreadable,
     SettingsTooNew,
+    /// Both ways are set up.
+    TwoWays,
+    /// Set in `compose.yaml`, but there is an app to choose it in.
+    OnlyForNtfy(&'static str),
+    MissingAddress,
+    BadNtfyUrl,
+    BadNtfyToken,
+    NtfyRefused,
+    NotNtfy,
+    NtfyCertificate,
+    NtfyUnreachable(String),
 }
 
 impl From<GiteaError> for Problem {
@@ -58,7 +69,7 @@ impl From<LoadError> for Problem {
 impl Problem {
     /// It does not go away on its own.
     pub fn needs_someone(&self) -> bool {
-        !matches!(self, Self::GiteaUnreachable(_) | Self::RelayUnreachable | Self::SettingsMissing | Self::Access(AccessError::NotGitea))
+        !matches!(self, Self::GiteaUnreachable(_) | Self::RelayUnreachable | Self::NtfyUnreachable(_) | Self::SettingsMissing | Self::Access(AccessError::NotGitea))
     }
 
     /// The word for it in the app.
@@ -85,9 +96,17 @@ impl Problem {
     }
 
     pub fn text(&self) -> String {
-        let content = |f: &SecretFile| if *f == SecretFile::Token { "your token from Gitea" } else { "the setup code from LGTM" };
+        let content = |f: &SecretFile| match f {
+            SecretFile::Token => "your token from Gitea",
+            SecretFile::SetupCode => "the setup code from LGTM",
+            SecretFile::NtfyUrl => "the address of your ntfy topic",
+            SecretFile::NtfyToken => "your access token from ntfy",
+        };
         match self {
             Self::BadSetting { name, expected } => format!("{name} has a value that does not work. It has to be {expected}. Change it and start the notifier again."),
+            Self::MissingFile(SecretFile::SetupCode) => {
+                "secrets/setup-code is missing. Create the file and paste the setup code from LGTM into it. If you want ntfy instead, create secrets/ntfy-url.".into()
+            }
             Self::MissingFile(f) => format!("secrets/{} is missing. Create the file and paste {} into it.", f.name(), content(f)),
             Self::EmptyFile(f) => format!("secrets/{} is empty. Paste {} into it.", f.name(), content(f)),
             Self::UnreadableFile(f) => {
@@ -99,6 +118,10 @@ impl Problem {
                 format!("Gitea {version} is too old. The notifier needs 1.27 or newer.")
             }
             Self::GiteaUnreachable(why) => format!("Cannot read from Gitea ({why}). Trying again."),
+            Self::OnlyForNtfy(name) => {
+                format!("{name} only counts with ntfy. Everything else is set in LGTM. Remove it from compose.yaml, or replace secrets/setup-code with secrets/ntfy-url.")
+            }
+            Self::NtfyUnreachable(why) => format!("Cannot send through ntfy ({why}). Trying again."),
             _ => self.fixed_text().into(),
         }
     }
@@ -124,6 +147,13 @@ impl Problem {
             Self::SettingsMissing => "LGTM has not stored any settings yet. Open the app on your iPhone.",
             Self::SettingsUnreadable => "Cannot read the settings from LGTM. Open the app on your iPhone. If that does not help, create a new setup code there.",
             Self::SettingsTooNew => "LGTM is newer than this notifier. Update the notifier.",
+            Self::TwoWays => "secrets/ holds both setup-code and ntfy-url. Delete the one you do not want. Until then nothing is sent.",
+            Self::MissingAddress => "GITEA_URL is missing. With ntfy, the address of your Gitea belongs into compose.yaml, for example https://git.example.com",
+            Self::BadNtfyUrl => "secrets/ntfy-url does not hold the address of a topic. It has to look like https://ntfy.sh/your-topic, and some names are taken by ntfy itself.",
+            Self::BadNtfyToken => "secrets/ntfy-token does not hold a login. It has to be an access token that starts with tk_, or name:password, on a single line.",
+            Self::NtfyRefused => "ntfy does not let the notifier send to this topic. Put a token that may write to it into secrets/ntfy-token. Trying again once an hour.",
+            Self::NotNtfy => "There is no ntfy at the address in secrets/ntfy-url, or something in front of it answers instead. Trying again once an hour.",
+            Self::NtfyCertificate => "Cannot connect to ntfy securely, probably because of its certificate. If you have your own certificate authority, set CA_FILE.",
             _ => unreachable!("these have a part that differs"),
         }
     }

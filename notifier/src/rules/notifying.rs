@@ -195,7 +195,10 @@ impl Choice {
     /// Without a choice, what the app is for counts: merging. Where the user may not do that, only their own concerns them. A hidden repository with
     /// notifications gets loaded completely.
     pub fn level(&self, repo: &str, can_merge: bool) -> RepoLevel {
-        match self.repo_levels.get(repo) {
+        // With ntfy someone typed the names, and to Gitea upper and lower case are the same. A repository that should be hidden must not show up because of that.
+        // The app takes them from Gitea, so there the first one always fits.
+        let typed = || self.repo_levels.iter().find(|(name, _)| name.eq_ignore_ascii_case(repo)).map(|(_, level)| level);
+        match self.repo_levels.get(repo).or_else(typed) {
             Some(RepoLevel::Hidden) if self.even_if_hidden.contains(repo) => RepoLevel::All,
             Some(level) => *level,
             None if can_merge => RepoLevel::All,

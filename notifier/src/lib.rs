@@ -14,6 +14,7 @@ pub mod keys;
 pub mod memory;
 pub mod message;
 pub mod notifier;
+pub mod ntfy;
 pub mod pair;
 pub mod pairing;
 pub mod parallel;

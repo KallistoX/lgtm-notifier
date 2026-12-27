@@ -213,6 +213,7 @@ fn memory() -> Memory {
         access_reported: true,
         healthy_until: Some(Date(819_694_660.5)),
         app: Some(AppMemory { code: code().fingerprint(), key: SenderKey::from_bytes(SENDER), number: 7, welcomed: true, announced: true }),
+        ntfy: None,
     }
 }
 
