@@ -1,4 +1,4 @@
-//! The version is in one place only, and until the Swift notifier is gone that is its file.
+//! The version is in one place only, and until the old notifier in Swift is gone that is its file.
 use std::{env, fs, path::Path};
 
 fn main() {

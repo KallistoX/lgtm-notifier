@@ -135,6 +135,10 @@ networks:
 - **Update:** `docker compose pull && docker compose up -d`. Nothing is sent twice.
 - **Move to another machine:** take the volume with you. It holds what was already sent, and the key by which LGTM recognizes your notifier.
 - **The volume is gone:** start it anyway. LGTM asks you whether the new one may take over, and until you agree nothing is sent. The same happens if you start a second notifier with the same setup code.
+- **Coming from 1.0:** nothing to do, except in two cases. Since 1.1.0 the notifier is written in Rust instead of Swift.
+  - If you use `CA_FILE`: the certificate of your Gitea has to list its name as `subjectAltName`. One that has it only in the old field `CN` no longer works, and the log says so.
+  - `GITEA_INTERNAL_URL` with `http://` never goes through a proxy anymore.
+- **Back to 1.0:** write `image: ghcr.io/kallistox/lgtm-notifier:1.0.3` and run `docker compose up -d`. It continues with the same volume, and nothing is sent twice. 1.0 does not get any fixes.
 - **Remove:** `docker compose down -v`, delete the folder, delete the token in Gitea, and turn notifications off in LGTM.
 
 ## Build it yourself
@@ -143,7 +147,7 @@ networks:
 podman build --format docker -t lgtm-notifier -f Containerfile .
 ```
 
-With Docker it is `docker build` without `--format docker`. To update, get the new version of this repository and build again. Then write `image: lgtm-notifier` in `compose.yaml`, with Podman `localhost/lgtm-notifier`. The image holds one static program, the usual certificate authorities and a list of the packages in the program, nothing else.
+With Docker it is `docker build` without `--format docker`. To update, get the new version of this repository and build again. Then write `image: lgtm-notifier` in `compose.yaml`, with Podman `localhost/lgtm-notifier`. The image holds one static program and a list of the packages in it, nothing else. The usual certificate authorities are part of the program.
 
 ## How it works
 
@@ -159,7 +163,9 @@ What it knows is in one file, `/state/state.json`. It opens no port. `lgtm-notif
 
 ## Packages
 
-`LGTMCore` is shared with the app: reading pull requests, deciding what they are waiting for, and encryption. `LGTMNotifier` is everything only the notifier needs. How a notification leaves the notifier is behind `Channel`, so another way can be added without touching the rest.
+The notifier is in Rust, in [`notifier/`](notifier/). How a notification leaves it is behind `Channel`, so another way can be added without touching the rest.
+
+The app is in Swift and takes `LGTMCore` from here: reading pull requests, deciding what they are waiting for, and encryption. `LGTMNotifier` is the old notifier in Swift. It is no longer in the image and will be removed.
 
 `LGTMCore` depends on no other package. On Apple systems it encrypts with CryptoKit. Linux has none, so there `LGTMCrypto` adds [swift-crypto](https://github.com/apple/swift-crypto), and a program calls `useCrypto(LinuxCrypto())` first. An app that only uses `LGTMCore` does not even download it.
 
@@ -178,21 +184,15 @@ podman build --target gitea-probe -t localhost/lgtm-gitea-probe -f Containerfile
 podman run --rm --network none -v "$PWD":/repo:ro localhost/lgtm-gitea-probe
 ```
 
-### The notifier in Rust
+### The notifier
 
-The notifier is moving to Rust, so that it needs less memory. The new one is in [`notifier/`](notifier/) and can do everything. The published image has both, and still starts the one in Swift: the other one only runs with `/lgtm-notifier-rust` as the entrypoint. Both read what the other one wrote, see `Tests/LGTMCoreTests/Samples/`, so one can take over from the other and back. Its tests run in a container:
+Its tests run in a container:
 
 ```bash
 podman build --format docker --target rust-tests -t localhost/lgtm-rust-tests -f Containerfile .
 ```
 ```bash
 podman run --rm --network none localhost/lgtm-rust-tests
-```
-
-And this is its image, for [the whole path](#the-whole-path) below:
-
-```bash
-podman build --format docker --target rust-image -t localhost/lgtm-notifier-rust -f Containerfile .
 ```
 
 ### The rules
@@ -224,10 +224,10 @@ Takes the finished image and the `compose.yaml` from this README, a real Gitea a
 tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe
 ```
 
-With a third image, two notifiers run side by side and have to send the same. In between they swap their images and later swap back, each on its own volume. That shows that Swift and Rust can take over from each other. GitHub runs it like this before each version:
+With a third image, two notifiers run side by side and have to send the same. In between they swap their images and later swap back, each on its own volume. That shows that one can take over from the other. GitHub runs it before each version with the last one in Swift:
 
 ```bash
-tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe localhost/lgtm-notifier-rust
+tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe ghcr.io/kallistox/lgtm-notifier:1.0.3
 ```
 
 ## Questions, bugs and releases

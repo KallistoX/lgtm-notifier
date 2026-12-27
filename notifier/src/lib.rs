@@ -1,4 +1,4 @@
-//! The notifier in Rust. It can do everything, but the image still starts the one in Swift, see `Sources/LGTMNotifier`.
+//! The notifier. Until 1.0.3 it was in Swift, see `Sources/LGTMNotifier`.
 //!
 //! What app and notifier send each other has to be the same in both languages. `tests/samples.rs` and `RustSampleTests.swift` hold on to that.
 

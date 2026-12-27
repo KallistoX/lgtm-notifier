@@ -1,6 +1,6 @@
 name: release
-# For GitHub. On a version tag: every test, the image for x86 and ARM, the whole path with each of them, side by side with the notifier in Rust. Then both
-# are uploaded without a version name, scanned and signed, and only then they get their names and the release page. On the branch `trial`: only tests and
+# For GitHub. On a version tag: every test, the image for x86 and ARM, the whole path with each of them, side by side with the last version in Swift. Then
+# both are uploaded without a version name, scanned and signed, and only then they get their names and the release page. On the branch `trial`: only tests and
 # images, nothing is published.
 on:
   push:
@@ -59,16 +59,13 @@ jobs:
       - name: The version in the code is the one in the tag
         if: github.ref_type == 'tag'
         run: test "$(docker run --rm --network none --read-only "lgtm-notifier:${{ matrix.arch }}" version)" = "$GITHUB_REF_NAME"
-      # With the builder of Docker itself, because the one from above does not see images that are only here.
-      - name: The same image, started with the notifier in Rust
+      # People come from it, and can go back to it. It ends with the first rule that changes, because both have to send the same.
+      - name: The last version in Swift
         run: |
-          docker build --builder default --load -t "lgtm-notifier-rust:${{ matrix.arch }}" - <<'E'
-          FROM lgtm-notifier:${{ matrix.arch }}
-          HEALTHCHECK CMD ["/lgtm-notifier-rust", "health"]
-          ENTRYPOINT ["/lgtm-notifier-rust"]
-          E
-      - name: The whole path, from the first start to a notification, side by side with Rust
-        run: ENGINE=docker tools/end-to-end/run.sh "lgtm-notifier:${{ matrix.arch }}" lgtm-gitea-probe:ci "lgtm-notifier-rust:${{ matrix.arch }}"
+          docker pull -q "$IMAGE:1.0.3@sha256:56a071e42626ac4c5eeef2bf425ccf19abdea0e0b7a688be7c8c9bdf3c17fea6"
+          docker tag "$IMAGE@sha256:56a071e42626ac4c5eeef2bf425ccf19abdea0e0b7a688be7c8c9bdf3c17fea6" "lgtm-notifier-swift:${{ matrix.arch }}"
+      - name: The whole path, from the first start to a notification, side by side with Swift
+        run: ENGINE=docker tools/end-to-end/run.sh "lgtm-notifier:${{ matrix.arch }}" lgtm-gitea-probe:ci "lgtm-notifier-swift:${{ matrix.arch }}"
       - name: Keep exactly this image
         run: docker save -o "${{ matrix.arch }}.tar" "lgtm-notifier:${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
