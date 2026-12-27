@@ -498,9 +498,12 @@ extension NetworkTests { @Suite struct BuiltInTests {
 
     // MARK: Scope check
 
-    /// Demands exactly the requested scopes, in any order.
+    /// Demands exactly the requested scopes, in any order. Only one more is fine: `write:issue`, because someone may have allowed it on another device, and in
+    /// Gitea that counts for every device.
     @Test(arguments: [("read:issue,read:repository", nil), ("read:repository,read:issue", nil), ("read:issue,write:repository", .tooManyScopes), ("all", .tooManyScopes),
-                      ("read:issue,read:repository,read:user", .tooManyScopes), ("read:repository,write:issue", .tooManyScopes), ("read:issue", .missingScopes), ("", .missingScopes),
+                      ("read:issue,read:repository,read:user", .tooManyScopes), ("read:issue", .missingScopes), ("", .missingScopes),
+                      ("read:repository,write:issue", nil), ("read:issue,read:repository,write:issue", nil), ("write:issue", .missingScopes),
+                      ("write:issue,write:repository", .tooManyScopes), ("read:repository,read:user,write:issue", .tooManyScopes), ("public-only,read:repository,write:issue", .missingScopes),
                       ("public-only,read:issue,read:repository", .missingScopes)] as [(String, SignInError?)])
     func scopesProbe(_ scopes: String, _ error: SignInError?) async throws {
         install(reading: scopes)
@@ -509,6 +512,14 @@ extension NetworkTests { @Suite struct BuiltInTests {
             try await session(f).signIn(input: "git.test", clientID: nil, window: consent)
             #expect(error == nil && f.read()?.tokens?.verified == true)
         } catch let e as SignInError { #expect(e == error && f.read()?.tokens?.verified != true) }
+    }
+
+    /// For merging it stays with the one scope.
+    @Test(arguments: ["write:issue,write:repository", "read:issue,write:repository"]) func mergingTakesNothingElse(_ scopes: String) async throws {
+        install(write: scopes)
+        let t = Vault()
+        await #expect(throws: MergeError.consent(.tooManyScopes)) { try await session(Key(login()), t).setUpMerging(window: consent) }
+        #expect(t.key == nil)
     }
 
     /// If Gitea does not name the scopes, only the no counts.

@@ -2,16 +2,21 @@ import Foundation
 import Testing
 @testable import LGTMCore
 
-/// "View sample" shows this file to everyone who has the app. So nothing real may be in it.
+/// "View sample" shows these two files to everyone who has the app. So nothing real may be in them.
 @Suite struct SampleDataTests {
     private static let automatic: Set = ["automerge"]
     private static let day = SampleSource.recorded
 
     private func raw() throws -> String {
-        try String(decoding: Data(contentsOf: SampleSource.file), as: UTF8.self)
+        try [SampleSource.file, SampleSource.boardFile].map { try String(decoding: Data(contentsOf: $0), as: UTF8.self) }.joined()
     }
     private func content() throws -> [String: Any] {
-        try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: SampleSource.file)) as? [String: Any])
+        func read(_ file: URL) throws -> [String: Any] { try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]) }
+        var all = try read(SampleSource.file)
+        let repos = try #require(all["repos"] as? [String: [String: Any]]), boards = try #require(try read(SampleSource.boardFile)["repos"] as? [String: [String: Any]])
+        #expect(Set(repos.keys) == Set(boards.keys))
+        all["repos"] = repos.merging(boards) { $0.merging($1) { a, _ in a } }
+        return all
     }
     /// Every text in the file, including the names of the fields.
     private func texts(_ x: Any) -> [String] {
@@ -49,9 +54,9 @@ import Testing
         }
         #expect(counts > 50)
         for (name, r) in try #require(try content()["repos"] as? [String: [String: Any]]) {
-            for p in ["pulls", "merged"].flatMap({ r[$0] as? [[String: Any]] ?? [] }) {
+            for (kind, p) in ["pulls", "merged", "issues"].flatMap({ k in (r[k] as? [[String: Any]] ?? []).map { (k, $0) } }) {
                 let number = try #require(p["number"] as? Int)
-                #expect(p["html_url"] as? String == "https://git.example/\(name)/pulls/\(number)")
+                #expect(p["html_url"] as? String == "https://git.example/\(name)/\(kind == "issues" && p["pull_request"] == nil ? "issues" : "pulls")/\(number)")
             }
         }
     }
@@ -84,5 +89,51 @@ import Testing
             #expect(v.contains { $0.standing(automatic: Self.automatic, now: Self.day) == l }, "\(l)")
         }
         for h in [Caution.majorUpdate, .breaking, .protected] { #expect(v.contains { $0.cautions.contains(h) }) }
+    }
+
+    /// Boards and issues as well: every way a repository can look, and every kind of card.
+    @Test func showsEveryKindOfCard() async throws {
+        let s = SampleSource(now: Self.day), repos = try await s.allRepos()
+        #expect(repos.map(\.name) == (try await s.load().completeRepos).sorted())
+        var boards: [String: [Board]] = [:], cards: [Card] = [], columns: [CardList] = []
+        for r in repos {
+            #expect(try await s.repo(r.name) == r)
+            boards[r.name] = try await s.boards(r)
+            for b in boards[r.name]! {
+                let c = try await s.columns(b)
+                #expect(Set(c.map(\.id)).count == c.count && c.count > 1)
+                var onBoard: [Card] = []
+                for column in c { columns.append(try await s.cards(column)); onBoard += columns.last!.cards }
+                #expect(b.openIssues == onBoard.count { $0.state == .open } && b.closedIssues == onBoard.count { $0.state != .open }, "\(r.name) \(b.title)")
+                #expect(Set(onBoard.map(\.id)).count == onBoard.count)
+                cards += onBoard
+            }
+            let issues = try await s.issues(r)
+            #expect((issues != nil) == r.hasIssues && issues?.count ?? 0 == r.openIssues && issues?.contains { $0.isPull || $0.state != .open } != true)
+            #expect(try await Set(cards.filter { $0.url?.path().contains(r.name) == true }.flatMap(\.labels)).isSubset(of: s.labels(r.name)))
+        }
+        // Several boards, one, none but issues, and only pull requests.
+        #expect(Set(boards.values.map(\.count)) == [0, 1, 2] && repos.contains { boards[$0.name] == [] && $0.openIssues > 0 } && repos.contains { !$0.hasBoards && !$0.hasIssues })
+        #expect(columns.contains { $0.cards.isEmpty } && columns.contains { $0.cards.count > 4 } && columns.allSatisfy { !$0.hasMore && $0.total == $0.cards.count })
+        #expect(Set(cards.map(\.state)) == [.open, .closed, .merged] && cards.contains { $0.isPull && $0.state == .open } && cards.contains { !$0.isPull && $0.state == .closed })
+        #expect(cards.contains { $0.labels.count > 1 } && cards.contains { $0.labels.isEmpty } && cards.contains { $0.title.count > 80 })
+        #expect(cards.contains { $0.checklist.map { $0.done == $0.total } == true } && cards.contains { $0.checklist.map { 0 < $0.done && $0.done < $0.total } == true })
+    }
+
+    /// From a card one gets to the pull request, so both have to be the same.
+    @Test func cardsMatchThePullRequests() async throws {
+        let s = SampleSource(now: Self.day), pulls = try await s.load().pulls
+        var found = 0
+        for r in try await s.allRepos() {
+            for b in try await s.boards(r) {
+                for c in try await s.columns(b) {
+                    for card in try await s.cards(c).cards where card.isPull && card.state == .open {
+                        found += 1
+                        #expect(pulls.first { $0.id == "\(r.name)#\(card.number)" }?.pr.title == card.title, "\(card.number)")
+                    }
+                }
+            }
+        }
+        #expect(found > 1)
     }
 }

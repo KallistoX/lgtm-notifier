@@ -40,6 +40,10 @@ public actor Session: PullSource {
     let pause: Duration
     /// A view asks for many jobs at once, each with its own `Gitea`. Here they wait for each other.
     private let jobs = Gate(4)
+    /// The same for everything about boards and issues.
+    let boardGate = Gate(4)
+    /// The new token that is on its way, and for which login. Whoever needs one meanwhile waits for the same.
+    private var renewal: (login: Login.ID, token: Task<String, any Error>)?
     /// Valid for one login.
     private var repos = RepoList(), conflicts = ConflictList()
 
@@ -120,13 +124,13 @@ public actor Session: PullSource {
     public func refresh(_ v: Pull) async throws -> Pull { try await withGitea { try await $0.refresh(v) } }
 
     func withGitea<T: Sendable>(_ work: @Sendable (Gitea) async throws -> T) async throws -> T {
-        guard let z = try store.read(), let t = z.tokens else { throw SignInError.signInAgain }
+        guard let z = try store.read(), z.tokens != nil else { throw SignInError.signInAgain }
         do {
             guard let account = z.account else { throw SignInError.signInAgain }
-            do { return try await perform(z, account, t, work) } catch FetchError.http(401) {
+            let token = try await token(z)
+            do { return try await perform(z, account, token, work) } catch FetchError.http(401) {
                 // Invalid ahead of time, for example revoked. Refreshing shows whether the sign-in is still valid.
-                guard let current = try store.read(), current.id == z.id, let t = current.tokens else { throw CancellationError() }
-                return try await perform(z, account, Tokens(access: t.access, refresh: t.refresh, expiry: .distantPast), work)
+                return try await perform(z, account, self.token(z, refused: token), work)
             }
         } catch let e as SignInError {
             if var current = try store.read(), current.id == z.id { current.tokens = nil; try store.write(current) }
@@ -134,9 +138,30 @@ public actor Session: PullSource {
         }
     }
 
-    private func perform<T: Sendable>(_ z: Login, _ account: Int, _ t: Tokens, _ work: @Sendable (Gitea) async throws -> T) async throws -> T {
+    /// A token that should work. `refused`: Gitea did not take this one.
+    ///
+    /// There is only one refresh at a time, because some servers take each refresh token only once. It has a task of its own: If whoever asked for it leaves,
+    /// the answer still gets stored.
+    func token(_ z: Login, refused: String? = nil) async throws -> String {
+        while let renewal, renewal.login == z.id {
+            let token = try await renewal.token.value
+            // The stored one still looked good, so nothing was refreshed.
+            if token != refused { return token }
+        }
+        guard let current = try store.read(), current.id == z.id, var t = current.tokens else { throw CancellationError() }
+        // Otherwise someone else has refreshed since then.
+        if t.access == refused { t = Tokens(access: t.access, refresh: t.refresh, expiry: .distantPast) }
+        let a = SignIn(server: z.server, clientID: z.clientID, configuration: configuration), old = t
+        let task = Task {
+            defer { if renewal?.login == z.id { renewal = nil } }
+            return try await a.ready(old) { try await self.save($0, for: z.id) }
+        }
+        renewal = (z.id, task)
+        return try await task.value
+    }
+
+    private func perform<T: Sendable>(_ z: Login, _ account: Int, _ token: String, _ work: @Sendable (Gitea) async throws -> T) async throws -> T {
         let a = SignIn(server: z.server, clientID: z.clientID, configuration: configuration)
-        let token = try await a.ready(t) { try await self.save($0, for: z.id) }
         let g = Gitea(base: z.server.base, token: token, account: account, configuration: configuration, repos: repos, conflicts: conflicts, pause: pause)
         let result: Result<T, any Error>
         do { result = .success(try await work(g)) } catch { result = .failure(error) }

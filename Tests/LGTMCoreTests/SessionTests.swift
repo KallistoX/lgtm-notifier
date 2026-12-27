@@ -39,6 +39,15 @@ private func install(valid: Set<String> = ["new"], token: (Int, String) = (200, 
     }
 }
 private func paths() -> [String] { FakeServer.requests.map { $0.url!.path() } }
+private extension Session {
+    /// Both start on the actor, one after the other. So the second asks while the first is still waiting, every time.
+    func askTogether(_ z: Login, refused: String) async throws -> [String] {
+        let first = Task { try await token(z) }, second = Task { try await token(z, refused: refused) }
+        return [try await first.value, try await second.value]
+    }
+}
+private func refreshes() -> Int { paths().count { $0 == "/login/oauth/access_token" } }
+private final class Leaving: @unchecked Sendable { var task: Task<Void, any Error>? }
 /// The consent window in which someone agrees.
 private let consent: @Sendable (URL) async throws -> URL = { u in
     let state = URLComponents(url: u, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "state" }!.value!
@@ -179,6 +188,57 @@ extension NetworkTests { @Suite struct SessionTests {
         let f = Key(login())
         await #expect(throws: FetchError.http(401)) { try await session(f).load() }
         #expect(paths().filter { $0 == "/login/oauth/access_token" }.count == 1)
+    }
+
+    /// Back in the app, the list and the board load at the same time. Some servers take each refresh token only once, and a second refresh would sign the user
+    /// out.
+    @Test(arguments: [true, false]) func refreshesOnceForEveryoneWhoAsks(expired: Bool) async throws {
+        install()
+        let usual = FakeServer.answer
+        FakeServer.install { r in
+            guard r.url!.path() == "/login/oauth/access_token" else { return usual(r) }
+            // Long enough for everyone to notice that the old one is no good.
+            Thread.sleep(forTimeInterval: 0.1)
+            return refreshes() == 1 ? usual(r) : (400, [:], Data(#"{"error":"invalid_grant"}"#.utf8))
+        }
+        let f = Key(expired ? login(expiry: .distantPast) : login()), s = session(f)
+        async let a = s.load(), b = s.load(), c = s.load()
+        #expect(try await [a, b, c].allSatisfy { $0.pulls.isEmpty && $0.notLoaded.isEmpty })
+        #expect(refreshes() == 1 && f.read()?.tokens?.access == "new")
+        // The next one is a refresh of its own again.
+        _ = try await s.load()
+        #expect(refreshes() == 1)
+    }
+
+    /// The refusal arrives when someone else has already refreshed. The new token is good, so it is not refreshed once more.
+    @Test func lateRefusalTakesTheNewToken() async throws {
+        install()
+        let f = Key(login()), s = session(f)
+        let used = try await s.withGitea { g in
+            guard g.token == "old" else { return g.token }
+            _ = try await s.load()
+            throw FetchError.http(401)
+        }
+        #expect(used == "new" && refreshes() == 1)
+    }
+
+    /// One is just getting the stored token, which still looks good, when another comes back with it refused. Waiting for the same would return the refused one.
+    @Test func refusedTokenDoesNotComeBack() async throws {
+        install()
+        let z = login(), f = Key(z)
+        #expect(try await session(f).askTogether(z, refused: "old") == ["old", "new"])
+        #expect(refreshes() == 1 && f.read()?.tokens?.access == "new")
+    }
+
+    /// Someone leaves the page while the token is on its way. If the answer got lost, the old one might be used up already.
+    @Test func leavingDoesNotLoseTheNewToken() async throws {
+        let leaving = Leaving()
+        install { leaving.task?.cancel() }
+        let f = Key(login(expiry: .distantPast)), s = session(f)
+        leaving.task = Task { try await Task.sleep(for: .milliseconds(50)); _ = try await s.load() }
+        await #expect(throws: (any Error).self) { try await leaving.task!.value }
+        #expect(f.read()?.tokens?.access == "new")
+        #expect(try await s.load().pulls.isEmpty && refreshes() == 1)
     }
 
     /// Revoked in Gitea: The tokens are gone, but server and client ID stay, so that one button is enough.

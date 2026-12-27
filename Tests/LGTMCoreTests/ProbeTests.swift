@@ -126,11 +126,21 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
         #expect(try await s.load().notLoaded.isEmpty)
         #expect(await window.names == [.giteaApp, .gitCredentialOAuth, .giteaApp])
 
+        // Someone allows changing issues on another device. From 28.1 on that counts here as well, and reading goes on.
+        let severalScopes = try await g.version().compare("28.1", options: .numeric) != .orderedAscending
+        if severalScopes {
+            let board = SignIn(server: Server(base: g.base), clientID: OAuthApp.giteaApp.clientID, scopes: "read:repository write:issue openid"), v = board.begin()
+            _ = try await board.exchange(code: board.code(from: g.consent(v.url), attempt: v), attempt: v)
+            #expect(try await s.load().notLoaded.isEmpty)
+            let token = try #require(keychain.read()?.tokens?.access)
+            #expect(try await g.api("POST", "repos/dom/a/issues/1/comments", #"{"body":"x"}"#, token: token).0 == 201)
+        }
+
         // Another program authorizes "Gitea App" with more scopes. 28.0 refuses that, later versions apply it to LGTM as well. At the next refresh the
         // app throws its token away.
         let others = SignIn(server: Server(base: g.base), clientID: OAuthApp.giteaApp.clientID, scopes: "write:repository read:issue openid"), v = others.begin()
         let url = try await g.consent(v.url)
-        if try await g.version().compare("28.1", options: .numeric) == .orderedAscending {
+        if !severalScopes {
             #expect(throws: SignInError.otherScopes(.giteaApp)) { try others.code(from: url, attempt: v) }
             _ = try await s.load()
         } else {
@@ -138,6 +148,156 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
             await #expect(throws: SignInError.tooManyScopes) { try await s.load() }
             #expect(keychain.read() != nil && keychain.read()?.tokens == nil)
         }
+    }
+
+    /// Some servers take each refresh token only once. Back in the app, everything loads at the same time, and nobody gets signed out.
+    @Test(.timeLimit(.minutes(2))) func refreshTokensOnlyOnce() async throws {
+        let g = try await ThrowawayGitea(program: giteaProgram!, prepared: false, refreshOnce: true)
+        defer { g.stop() }
+        let keychain = Box(nil), s = Session(store: keychain)
+        try await s.signIn(Server(base: g.base), method: .automatic, retry: { false }, page: ConsentWindow { try await g.consent($0) })
+        let first = try #require(keychain.read()?.tokens)
+        for _ in 0..<2 {
+            async let list = s.load(), repos = s.allRepos(), again = s.load()
+            let (first, second, names) = try await (list.pulls.count, again.pulls.count, repos.map(\.name))
+            #expect(first == 1 && second == 1 && names == ["dom/a"])
+        }
+        #expect(keychain.read()?.tokens != nil)
+        // This server really is one of them.
+        let a = SignIn(server: Server(base: g.base), clientID: OAuthApp.giteaApp.clientID)
+        await #expect(throws: SignInError.signInAgain) { try await a.ready(Tokens(access: "", refresh: first.refresh, expiry: .distantPast)) { _ in } }
+    }
+
+    /// Boards and issues with the scopes LGTM has: for someone who administers the repository, for someone who only works on it, and in every way in which
+    /// there can be none.
+    @Test(.timeLimit(.minutes(2))) func boardsAndIssues() async throws {
+        let g = try await ThrowawayGitea(program: giteaProgram!)
+        defer { g.stop() }
+        @discardableResult func perform(_ method: String, _ path: String, _ content: String? = nil) async throws -> Data {
+            let (code, d) = try await g.api(method, path, content)
+            guard code / 100 == 2 else { throw ThrowawayGitea.Failure(description: "\(method) \(path): \(code) \(String(decoding: d, as: UTF8.self))") }
+            return d
+        }
+        func make(_ path: String, _ content: String) async throws -> Int {
+            let d = try await perform("POST", path, content)
+            return try giteaDecoder().decode(Made.self, from: d).id
+        }
+        let a = SignIn(server: Server(base: g.base), clientID: try await g.create("LGTM").clientID)
+        func data(_ name: String) async throws -> Gitea {
+            let v = a.begin()
+            try await g.signIn(name)
+            let (t, account) = try await a.exchange(code: a.code(from: g.consent(v.url), attempt: v), attempt: v)
+            return Gitea(base: g.base, token: try await a.ready(t) { _ in }, account: try #require(account))
+        }
+        // Eva may write, but does not administer. Leo's team may see issues, but not boards.
+        for n in ["eva", "leo"] { #expect(try await g.createUser(n) == 201) }
+        try await perform("PUT", "repos/dom/a/collaborators/eva", #"{"permission":"write"}"#)
+        let dom = try await data("dom"), eva = try await data("eva"), leo = try await data("leo"), both = [dom, eva]
+
+        // Without a board. Up to 1.27 there is no address for them either.
+        let start = try await dom.repo("dom/a")
+        #expect(start == RepoParts(name: "dom/a", hasBoards: true, hasIssues: true, openIssues: 0, archived: false))
+        for who in both {
+            #expect(try await who.boards(start).isEmpty)
+            #expect(try await who.issues(start) == [])
+        }
+        guard try await g.version().compare("28.0", options: .numeric) != .orderedAscending else { return }
+
+        let label = try await make("repos/dom/a/labels", ##"{"name":"prio/high","color":"#ee0701"}"##)
+        let two = try await make("repos/dom/a/issues", #"{"title":"two","body":"- [x] a\n- [ ] b","labels":[\#(label)]}"#)
+        let done = try await make("repos/dom/a/issues", #"{"title":"three"}"#)
+        let pull = try giteaDecoder().decode(Made.self, from: try await perform("GET", "repos/dom/a/issues/1")).id
+        let old = try await make("repos/dom/a/projects", #"{"title":"Overview"}"#), new = try await make("repos/dom/a/projects", #"{"title":"From a template","template_type":"basic_kanban"}"#)
+        let doing = try await make("repos/dom/a/projects/\(old)/columns", ##"{"title":"Doing","color":"#00AABB"}"##), long = try await make("repos/dom/a/projects/\(old)/columns", #"{"title":"Long"}"#)
+        for (i, card) in [done, pull, two].enumerated() {
+            try await perform("POST", "repos/dom/a/projects/\(old)/columns/\(doing)/issues/\(card)")
+            try await perform("POST", "repos/dom/a/projects/\(old)/issues/\(card)/move", #"{"column_id":\#(doing),"sorting":\#(i)}"#)
+        }
+        // It stays in its column.
+        try await perform("PATCH", "repos/dom/a/issues/3", #"{"state":"closed"}"#)
+
+        for who in both {
+            let r = try #require(try await who.allRepos().first)
+            #expect(r.name == "dom/a" && r.hasBoards && r.openIssues == 1)
+            #expect(try await who.repo("dom/a") == r)
+            let boards = try await who.boards(r)
+            #expect(boards == [Board(repo: "dom/a", id: old, title: "Overview", openIssues: 2, closedIssues: 1), Board(repo: "dom/a", id: new, title: "From a template", openIssues: 0, closedIssues: 0)])
+            let columns = try await who.columns(boards[0])
+            #expect(columns.suffix(2).map(\.id) == [doing, long] && columns.suffix(2).map(\.title) == ["Doing", "Long"] && columns.suffix(2).map(\.color) == ["00aabb", nil])
+            #expect(try await who.columns(boards[1]).count > 2)
+            let cards = try await who.cards(columns[columns.count - 2])
+            #expect(cards.cards.map(\.id) == [done, pull, two] && cards.total == 3 && !cards.hasMore)
+            #expect(cards.cards.map(\.isPull) == [false, true, false] && cards.cards.map(\.state) == [.closed, .open, .open])
+            #expect(cards.cards[2].checklist == Checklist(done: 1, total: 2) && cards.cards[2].labels == [CardLabel(id: label, name: "prio/high", color: "ee0701")])
+            #expect(cards.cards[2].author == "dom" && cards.cards[2].createdAt != nil && cards.cards[2].url?.path() == "/dom/a/issues/2")
+            #expect(try await who.issues(r) == [cards.cards[2]])
+            let labels: [CardLabel] = try await who.labels("dom/a")
+            #expect(labels == cards.cards[2].labels)
+            // With these scopes nobody changes anything.
+            #expect(try await g.api("POST", "repos/dom/a/projects/\(old)/issues/\(two)/move", #"{"column_id":\#(long)}"#, token: who.token).0 == 403)
+            #expect(try await g.api("POST", "repos/dom/a/issues/2/labels", #"{"labels":[\#(label)]}"#, token: who.token).0 == 403)
+        }
+
+        // More than fit on one page. Then one gets taken away between the first page and the second.
+        var last = 0
+        for n in 1...51 {
+            last = try await make("repos/dom/a/issues", #"{"title":"n\#(n)"}"#)
+            try await perform("POST", "repos/dom/a/projects/\(old)/columns/\(long)/issues/\(last)")
+        }
+        let column = BoardColumn(repo: "dom/a", board: old, id: long, title: "Long", color: nil), page = try await eva.cards(column)
+        #expect(page.cards.count == 50 && page.total == 51 && page.hasMore)
+        let everything = try await eva.moreCards(column, after: page)
+        #expect(everything.cards.count == 51 && everything.pages == 2 && !everything.hasMore)
+        #expect(try await eva.issues(start)?.count == 52)
+        try await perform("DELETE", "repos/dom/a/projects/\(old)/columns/\(long)/issues/\(page.cards[0].id)")
+        let shorter = try await eva.moreCards(column, after: page)
+        #expect(shorter.cards == Array(everything.cards.dropFirst()) && shorter.total == 50 && !shorter.hasMore)
+
+        // Turned off. What the repository says about itself is enough, and asking anyway comes to the same, unless someone administers it.
+        try await perform("PATCH", "repos/dom/a", #"{"has_projects":false}"#)
+        for who in both { #expect(try await !who.repo("dom/a").hasBoards) }
+        #expect(try await eva.boards(start).isEmpty)
+        try await perform("PATCH", "repos/dom/a", #"{"has_projects":true,"projects_mode":"owner"}"#)
+        for who in both {
+            #expect(try await !who.repo("dom/a").hasBoards)
+            #expect(try await who.boards(start).isEmpty)
+        }
+        try await perform("PATCH", "repos/dom/a", #"{"has_projects":true,"projects_mode":"repo"}"#)
+        for who in both {
+            #expect(try await who.repo("dom/a").hasBoards)
+            #expect(try await who.boards(start).count == 2)
+        }
+        try await perform("PATCH", "repos/dom/a", #"{"has_issues":false}"#)
+        for who in both { #expect(try await !who.repo("dom/a").hasIssues) }
+        #expect(try await eva.issues(start) == nil)
+        try await perform("PATCH", "repos/dom/a", #"{"has_issues":true,"external_tracker":{"external_tracker_url":"https://tracker.example","external_tracker_format":"https://tracker.example/{index}","external_tracker_style":"numeric"}}"#)
+        for who in both { #expect(try await !who.repo("dom/a").hasIssues) }
+
+        // Leo may not see the board of the company, but its issues.
+        try await perform("POST", "orgs", #"{"username":"company"}"#)
+        try await perform("POST", "orgs/company/repos", #"{"name":"open","private":true,"auto_init":true,"default_branch":"main"}"#)
+        let team = try await make("orgs/company/teams", #"{"name":"readers","permission":"read","units":["repo.code","repo.issues"],"includes_all_repositories":true}"#)
+        try await perform("PUT", "teams/\(team)/members/leo")
+        _ = try await make("repos/company/open/projects", #"{"title":"Hidden"}"#)
+        _ = try await make("repos/company/open/issues", #"{"title":"Visible"}"#)
+        let company = try #require(try await leo.allRepos().first)
+        #expect(company.name == "company/open" && company.hasBoards)
+        #expect(try await leo.boards(company).isEmpty)
+        #expect(try await leo.issues(company)?.count == 1)
+        #expect(try await dom.boards(company).count == 1)
+
+        // Archived: still there to look at. Renamed and deleted: an error, and not a repository without a board.
+        try await perform("PATCH", "repos/company/open", #"{"archived":true}"#)
+        #expect(try await dom.repo("company/open").archived)
+        #expect(try await dom.boards(company).count == 1)
+        try await perform("PATCH", "repos/company/open", #"{"archived":false}"#)
+        try await perform("PATCH", "repos/company/open", #"{"name":"new"}"#)
+        await #expect(throws: FetchError.http(301)) { try await dom.boards(company) }
+        await #expect(throws: FetchError.http(301)) { try await dom.repo("company/open") }
+        try await perform("DELETE", "repos/company/new")
+        let gone = RepoParts(name: "company/new", hasBoards: true, hasIssues: true, openIssues: 0, archived: false)
+        await #expect(throws: FetchError.http(404)) { try await dom.boards(gone) }
+        await #expect(throws: FetchError.http(404)) { try await dom.issues(gone) }
     }
 
     /// Own entries without `CUSTOM_SCHEMES` and without `lgtm.json`: A normal user creates them with the redirect to the port, another one types their
@@ -619,6 +779,9 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
     }
 }
 
+/// What Gitea answers after creating something.
+private struct Made: Decodable { let id: Int }
+
 private final class Box: LoginStore {
     let content: Mutex<Login?>
     init(_ z: Login?) { content = Mutex(z) }
@@ -683,8 +846,8 @@ struct ThrowawayGitea {
     private let browser: URLSession
 
     /// With `runner` Gitea Actions run as well, their steps directly on this machine. Not `prepared`: without the scheme of LGTM, and tokens expire after
-    /// 10 seconds. `checksLate`: Every pull request counts at once as one on which nothing has happened for a long time.
-    init(program: String, runner: String? = nil, prepared: Bool = true, checksLate: Bool = false) async throws {
+    /// 10 seconds. `refreshOnce`: takes each refresh token only once. `checksLate`: Every pull request counts at once as one on which nothing has happened for a long time.
+    init(program: String, runner: String? = nil, prepared: Bool = true, refreshOnce: Bool = false, checksLate: Bool = false) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "lgtm-probe-\(UUID().uuidString)")
         self.folder = folder
         let port = Int.random(in: 20000..<40000)
@@ -711,6 +874,7 @@ struct ThrowawayGitea {
         REQUIRE_SIGNIN_VIEW = true
         [oauth2]
         \(prepared ? "CUSTOM_SCHEMES = \(SignIn.scheme)" : "ACCESS_TOKEN_EXPIRATION_TIME = 10")
+        INVALIDATE_REFRESH_TOKENS = \(refreshOnce)
         [actions]
         ENABLED = \(runner != nil)
         \(checksLate ? "[repository.pull-request]\nDELAY_CHECK_FOR_INACTIVE_DAYS = 0" : "")
