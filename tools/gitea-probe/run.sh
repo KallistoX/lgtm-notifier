@@ -4,7 +4,8 @@ set -euo pipefail
 build=$HOME/build
 # Whoever changes the packages has to build the image again.
 cmp /repo/Package.resolved "$build/Package.resolved"
-cp -r /repo/Package.swift /repo/README.md /repo/Sources /repo/Tests /repo/cases "$build/"
+# Everything, because the tests also read the cases, the code in Rust and the README. A list of folders would lack the next new one.
+tar -C /repo --exclude=./.git --exclude=./.build --exclude=./notifier/target -cf - . | tar -C "$build" -xf -
 cd "$build"
 gitea --version
 result=0
