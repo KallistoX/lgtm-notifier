@@ -48,7 +48,7 @@ struct IssueAnswer: Decodable, Identifiable, Sendable {
     let id: Int, number: Int, title: String
     var body: String?
     let state: String?, htmlUrl: String?
-    let labels: [LabelAnswer]?
+    var labels: [LabelAnswer]?
     let user: User?
     let createdAt: Date?
     let pullRequest: PullPart?
@@ -195,7 +195,7 @@ extension Session: BoardSource {
 /// Invented boards and issues for the invented repositories, in a file of their own.
 extension SampleSource: BoardSource {
     private struct BoardContents: Decodable {
-        struct Column: Decodable { let id: Int, title: String, color: String?, cards: [Int] }
+        struct Column: Decodable { let id: Int, title: String, color: String?; var cards: [Int] }
         struct OneBoard: Decodable { let id: Int, title: String, numOpenIssues: Int, numClosedIssues: Int, columns: [Column] }
         struct Repo: Decodable { let about: RepoAnswer, boards: [OneBoard]; var issues: [IssueAnswer]; let labels: [LabelAnswer] }
         let repos: [String: Repo]
@@ -206,16 +206,19 @@ extension SampleSource: BoardSource {
     }
     private func contents(_ repo: String) throws -> BoardContents.Repo {
         guard var r = try contents()[repo] else { throw FetchError.notInSample }
+        let edited = edited.now
         for i in r.issues.indices {
-            let t = edited["\(repo)#\(r.issues[i].number)"]
+            let id = "\(repo)#\(r.issues[i].number)", t = edited.texts[id]
             if let t { r.issues[i].body = t.text }
             r.issues[i].contentVersion = t?.version ?? 0
+            if let l = edited.labels[id] { r.issues[i].labels = l }
         }
         return r
     }
     private func columns(_ repo: String, _ board: Board.ID) throws -> [BoardContents.Column] {
         guard let b = try contents(repo).boards.first(where: { $0.id == board }) else { throw FetchError.notInSample }
-        return b.columns
+        let edited = edited.now.columns
+        return b.columns.map { var c = $0; c.cards = edited[c.id] ?? c.cards; return c }
     }
 
     public func allRepos() async throws -> [RepoParts] { try contents().values.map { RepoParts($0.about) }.sorted { $0.name < $1.name } }
@@ -248,12 +251,12 @@ extension SampleSource: BoardSource {
 /// Without a login there is nothing to consent to.
 extension SampleSource: BoardEditor {
     public func tick(_ box: Checkbox, in c: Card, of repo: String, page _: any ConsentPage) async throws -> Card {
-        func now() throws -> Card {
-            guard let i = try contents(repo).issues.first(where: { $0.number == c.number }) else { throw FetchError.notInSample }
-            return Card(i)
-        }
-        try tick(box, "\(repo)#\(c.number)", shown: c.text, now: now())
-        return try now()
+        try tick(box, "\(repo)#\(c.number)", shown: c.text, now: issue(repo, c.number))
+        return try issue(repo, c.number)
+    }
+    private func issue(_ repo: String, _ number: Int) throws -> Card {
+        guard let i = try contents(repo).issues.first(where: { $0.number == number }) else { throw FetchError.notInSample }
+        return Card(i)
     }
     public func tick(_ box: Checkbox, in v: Pull, page _: any ConsentPage) async throws -> Pull {
         func now() throws -> Pull {
@@ -267,7 +270,36 @@ extension SampleSource: BoardEditor {
     }
     private func tick(_ box: Checkbox, _ id: String, shown: String, now: Card) throws {
         guard now.text.utf8.elementsEqual(shown.utf8), let text = box.toggled(in: shown) else { throw EditError.textChanged(now) }
-        edited[id] = (text, (edited[id]?.version ?? 0) + 1)
+        edited.change { $0.texts[id] = (text, ($0.texts[id]?.version ?? 0) + 1) }
+    }
+
+    public func move(_ c: Card, from: BoardColumn, to: BoardColumn, _ place: CardPlace, pages _: [BoardColumn.ID: Int], page _: any ConsentPage) async throws -> [BoardColumn.ID: CardList] {
+        let columns = try columns(to.repo, to.board)
+        guard columns.contains(where: { $0.id == to.id }), columns.contains(where: { $0.cards.contains(c.number) }) else { throw EditError.boardChanged }
+        edited.change { e in
+            for column in columns {
+                var cards = column.cards.filter { $0 != c.number }
+                if column.id == to.id { cards.insert(c.number, at: place == .top ? 0 : cards.count) }
+                e.columns[column.id] = cards
+            }
+        }
+        var now = [to.id: try await cards(to)]
+        if from.id != to.id { now[from.id] = try await cards(from) }
+        return now
+    }
+
+    public func add(_ l: CardLabel, to c: Card, of repo: String, page _: any ConsentPage) async throws -> Card { try set(l, true, repo, c) }
+    public func remove(_ l: CardLabel, from c: Card, of repo: String, page _: any ConsentPage) async throws -> Card { try set(l, false, repo, c) }
+    private func set(_ l: CardLabel, _ on: Bool, _ repo: String, _ c: Card) throws -> Card {
+        guard !c.isPull else { throw EditError.noLabelsOnPulls }
+        let now = try issue(repo, c.number), all = try contents(repo).labels
+        guard !on || all.contains(where: { $0.id == l.id }) else { throw EditError.labelGone(now) }
+        // Here those with the same word before the "/" exclude each other. In Gitea each label has a switch for that.
+        let scope = l.name.lastIndex(of: "/").map { l.name[...$0] }
+        var ids = Set(now.labels.filter { $0.id != l.id && !(on && scope.map($0.name.hasPrefix) == true) }.map(\.id))
+        if on { ids.insert(l.id) }
+        edited.change { $0.labels["\(repo)#\(c.number)"] = all.filter { ids.contains($0.id) }.sorted { $0.name < $1.name } }
+        return try issue(repo, c.number)
     }
     public func setUpEditing(page _: any ConsentPage) async throws {}
     public func forgetEditing(page _: any ConsentPage) async throws {}

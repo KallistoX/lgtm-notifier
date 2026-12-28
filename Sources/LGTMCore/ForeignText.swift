@@ -11,6 +11,8 @@ enum ForeignText {
         static let onlyProtected = "Changed protected files"
         /// How Gitea says that the token lacks a scope. After it come the scopes the token has, in Gitea's own order (28.0 to 28.5).
         static let scopeMissing = "token does not have at least one of required scope(s)", scopes = ", token scope="
+        /// The third reason for a 403, besides the token and the person (28.5.0).
+        static let boardClosed = "project is closed"
     }
 
     /// State and result of a run and its steps.

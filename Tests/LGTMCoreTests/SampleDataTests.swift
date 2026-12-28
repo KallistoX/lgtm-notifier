@@ -170,6 +170,36 @@ import Testing
         try await s.forgetEditing(page: Self.noPage)
     }
 
+    @Test func movesACard() async throws {
+        let s = SampleSource(now: Self.day), repo = try await s.repo("example/tide-clock"), b = try #require(try await s.boards(repo).first), columns = try await s.columns(b)
+        let from = columns[0], to = columns[1], old = try await s.cards(from).cards, there = try await s.cards(to).cards, c = old[2]
+        func move(_ to: BoardColumn, _ place: CardPlace) async throws -> [BoardColumn.ID: CardList] { try await s.move(c, from: from, to: to, place, pages: [:], page: Self.noPage) }
+        #expect(try await move(from, .top)[from.id]?.cards == [c] + old.filter { $0 != c })
+        #expect(try await move(from, .bottom)[from.id]?.cards == old.filter { $0 != c } + [c])
+        let new = try await move(to, .bottom)
+        #expect(new[to.id]?.cards == there + [c] && new[from.id]?.cards == old.filter { $0 != c })
+        #expect(try await s.cards(to) == new[to.id])
+        #expect(try await s.cards(from) == new[from.id])
+        #expect(try await SampleSource(now: Self.day).cards(from).cards == old)
+        await #expect(throws: EditError.boardChanged) { try await move(BoardColumn(repo: repo.name, board: b.id, id: 999, title: "", color: nil), .top) }
+    }
+
+    @Test func changesLabels() async throws {
+        let s = SampleSource(now: Self.day), repo = try await s.repo("example/tide-clock"), all = try await s.labels(repo.name)
+        func label(_ n: String) throws -> CardLabel { try #require(all.first { $0.name == n }) }
+        let c = try #require(try await s.issues(repo)?.first { $0.labels.map(\.name) == ["feature", "prio/high"] })
+        // The two exclude each other.
+        let low = try await s.add(label("prio/low"), to: c, of: repo.name, page: Self.noPage)
+        #expect(low.labels.map(\.name) == ["feature", "prio/low"])
+        let without = try await s.remove(label("feature"), from: low, of: repo.name, page: Self.noPage)
+        #expect(without.labels.map(\.name) == ["prio/low"])
+        #expect(try await s.issues(repo)?.first { $0.id == c.id } == without)
+        await #expect(throws: EditError.labelGone(without)) { try await s.add(CardLabel(id: 9, name: "x", color: nil), to: c, of: repo.name, page: Self.noPage) }
+        var pull: Card?
+        for column in try await s.columns(try #require(try await s.boards(repo).first)) { pull = try await s.cards(column).cards.first(where: \.isPull) ?? pull }
+        await #expect(throws: EditError.noLabelsOnPulls) { try await s.add(label("bug"), to: try #require(pull), of: repo.name, page: Self.noPage) }
+    }
+
     /// From a card one gets to the pull request, so both have to be the same.
     @Test func cardsMatchThePullRequests() async throws {
         let s = SampleSource(now: Self.day), pulls = try await s.load().pulls

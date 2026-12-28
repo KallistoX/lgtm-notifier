@@ -363,15 +363,23 @@ extension NetworkTests { @Suite struct BoardTests {
         private struct Carried: @unchecked Sendable { let server: SlowServer }
         override func startLoading() {
             let carried = Carried(server: self)
-            DispatchQueue.global().async { carried.server.answerNow() }
+            // Not from a pool: On a busy machine that may have only one thread to spare.
+            Thread.detachNewThread { carried.server.answerNow() }
         }
         private func answerNow() { super.startLoading() }
     }
     private final class Busy: @unchecked Sendable {
-        private let lock = NSLock()
+        private let lock = NSCondition(), patience = Date.now + 10
         private var now = 0, highest = 0
         var most: Int { lock.withLock { highest } }
-        func enter() { lock.withLock { now += 1; highest = max(highest, now) } }
+        /// The first one waits for a second one, however long that takes on a busy machine.
+        func enter() {
+            lock.withLock {
+                now += 1; highest = max(highest, now)
+                lock.broadcast()
+                while highest < 2, lock.wait(until: patience) {}
+            }
+        }
         func leave() { lock.withLock { now -= 1 } }
     }
 } }

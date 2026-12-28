@@ -31,7 +31,8 @@ private let reading = "read:issue,read:repository", editing = "read:repository,w
 /// Like the overview of Renovate, with Windows line ends in between.
 private let overview = "Ä 🧑‍🧑‍🧒 <!-- hidden [ ] -->\r\n\r\n - [ ] <!-- approve=a -->Update a\n - [ ] <!-- approve=b -->Update a\r\n - [x] c\n```\n- [ ] code\n```\n"
 
-/// A Gitea with issue 5 and pull request 1 in a/b, which share the text. It checks scopes and versions like the real one. Everything can be changed while it runs.
+/// A Gitea with issue 5 and pull request 1 in a/b, which share the text. Both are on board 3, with issue 6 in column 11. It checks scopes and versions like the
+/// real one. Everything can be changed while it runs.
 private final class FakeIssue: @unchecked Sendable {
     struct State {
         var text = overview, version: Int? = 7
@@ -51,6 +52,10 @@ private final class FakeIssue: @unchecked Sendable {
         /// This server takes each refresh token only once, and a new consent makes the old ones useless.
         var goodRefresh = "refresh-old"
         var changed = false
+        /// The number of each card by its id. The smallest is at the top.
+        var columns: [Int: [Int: Int]] = [11: [1005: 0, 1001: 1, 1006: 2], 12: [1007: 5]]
+        /// Those of issue 5, and those the repository has.
+        var labels: Set<Int> = [], repoLabels = [1: "prio/high", 2: "prio/low", 3: "bug"]
     }
     private let lock = NSLock()
     private var state = State()
@@ -69,7 +74,17 @@ private final class FakeIssue: @unchecked Sendable {
         var x: [String: Any] = ["id": 1000 + n, "number": n, "title": "t", "body": s.text, "state": "open"]
         if n == 1 { x["pull_request"] = ["merged": false] }
         x["content_version"] = s.version
+        if n == 5 { x["labels"] = labels(s) }
         return Self.json(x)
+    }
+    private func labels(_ s: State) -> [[String: Any]] { s.labels.sorted().map { ["id": $0, "name": s.repoLabels[$0] ?? "gone"] } }
+    /// A change of the board or of a label. `save` does it, and `instead` counts here as well.
+    private func change(_ s: State, _ gap: Data, _ code: Int, _ save: (inout State) -> Void) -> (Int, [String: String], Data) {
+        guard s.scopes.contains("write:issue") else { return (403, [:], gap) }
+        set { $0.changed = true }
+        if s.instead?.saved != false { set(save) }
+        if let i = s.instead { return (i.code, i.code == 301 ? ["Location": "https://git.test/api/v1/repos/c/d"] : [:], Self.json(["message": i.message])) }
+        return (code, [:], code == 200 ? try! JSONSerialization.data(withJSONObject: labels(now)) : Data())
     }
     private func answer(_ r: URLRequest) -> (Int, [String: String], Data) {
         let path = r.url!.path(), token = r.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "token ", with: "") ?? "", s = now
@@ -109,6 +124,28 @@ private final class FakeIssue: @unchecked Sendable {
             guard wanted["content_version"] as? Int == now.version else { return (409, [:], Self.json(["message": "changed meanwhile"])) }
             save()
             return (201, [:], issue(now, path.hasSuffix("5") ? 5 : 1))
+        case ("GET", "/api/v1/repos/a/b/projects/3/columns/11/issues"), ("GET", "/api/v1/repos/a/b/projects/3/columns/12/issues"):
+            if s.changed, let code = s.readingFails { return (code, [:], Data()) }
+            let cards = s.columns[path.contains("/11/") ? 11 : 12]!.sorted { $0.value < $1.value }
+            return (200, ["X-Total-Count": "\(cards.count)"], try! JSONSerialization.data(withJSONObject: cards.map { ["id": $0.key, "number": $0.key - 1000, "title": "t"] }))
+        case ("POST", _) where path.hasPrefix("/api/v1/repos/a/b/projects/3/issues/") && path.hasSuffix("/move"):
+            let card = Int(path.split(separator: "/").dropLast().last!)!, wanted = try! JSONSerialization.jsonObject(with: bodyData(r)) as! [String: Int]
+            return change(s, gap, 204) { s in
+                for c in s.columns.keys { s.columns[c]![card] = nil }
+                let column = wanted["column_id"]!
+                s.columns[column]![card] = wanted["sorting"] ?? (s.columns[column]!.values.max() ?? 0) + 1
+            }
+        case ("POST", "/api/v1/repos/a/b/issues/5/labels"):
+            let wanted = (try! JSONSerialization.jsonObject(with: bodyData(r)) as! [String: [Int]])["labels"]!
+            return change(s, gap, 200) { s in
+                for l in wanted where s.repoLabels[l] != nil {
+                    if s.repoLabels[l]!.hasPrefix("prio/") { s.labels.subtract([1, 2]) }
+                    s.labels.insert(l)
+                }
+            }
+        case ("DELETE", _) where path.hasPrefix("/api/v1/repos/a/b/issues/5/labels/"):
+            let l = Int(path.split(separator: "/").last!)!
+            return change(s, gap, s.repoLabels[l] == nil ? 404 : 204) { $0.labels.remove(l) }
         case ("GET", "/api/v1/repos/a/b/pulls/1"):
             if s.changed, let code = s.readingFails { return (code, [:], Data()) }
             return (200, [:], pullJSON(s.text))
@@ -162,6 +199,10 @@ private func login(expiry: Date = .now.addingTimeInterval(3600)) -> Login {
 }
 private func session(_ f: Key = Key(login()), _ v: Vault? = nil) -> Session { Session(store: f, mergeStore: v, configuration: fakeNetwork, pause: .zero) }
 private func changes() -> [URLRequest] { FakeServer.requests.filter { $0.httpMethod == "PATCH" } }
+/// Those of the board and of labels.
+private func orders() -> [URLRequest] { FakeServer.requests.filter { $0.httpMethod != "GET" && $0.url!.path().hasPrefix("/api/") } }
+private func sent(_ r: URLRequest) throws -> [String: Any] { try #require(try JSONSerialization.jsonObject(with: bodyData(r)) as? [String: Any]) }
+private let left = BoardColumn(repo: "a/b", board: 3, id: 11, title: "Backlog", color: nil), right = BoardColumn(repo: "a/b", board: 3, id: 12, title: "Doing", color: nil)
 private func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 
 extension NetworkTests { @Suite struct BoardWriterTests {
@@ -289,6 +330,142 @@ extension NetworkTests { @Suite struct BoardWriterTests {
         let g = FakeIssue { $0.scopes = editing; $0.instead = (-1009, "", false) }
         await #expect(throws: URLError.self) { try await session().tick(boxes()[1], in: card(), of: "a/b", page: g.noPage) }
         #expect(changes().count == 1 && FakeServer.requests.last?.httpMethod == "PATCH")
+    }
+
+    // MARK: Moving a card
+
+    private func move(_ s: Session, _ id: Int = 1005, to c: BoardColumn, _ place: CardPlace, _ page: TestWindow) async throws -> [Int: [Int]] {
+        let c0 = try card(), moved = Card(id: id, number: id - 1000, title: c0.title, text: "", labels: [], isPull: id == 1001, state: .open, checklist: nil, contentVersion: nil, url: nil, author: nil, createdAt: nil)
+        return try await s.move(moved, from: left, to: c, place, pages: [11: 1, 12: 1], page: page).mapValues { $0.cards.map(\.id) }
+    }
+
+    /// One request, and then what Gitea has in both columns.
+    @Test func movesToAnotherColumn() async throws {
+        let g = FakeIssue { $0.scopes = editing }, now = Int(Date.now.timeIntervalSince1970)
+        #expect(try await move(session(), to: right, .top, g.noPage) == [11: [1001, 1006], 12: [1005, 1007]])
+        let top = try #require(orders().first), order = try sent(top)
+        #expect(top.httpMethod == "POST" && top.url?.absoluteString == "https://git.test/api/v1/repos/a/b/projects/3/issues/1005/move")
+        #expect(top.value(forHTTPHeaderField: "Authorization") == "token access-old")
+        #expect(Set(order.keys) == ["column_id", "sorting"] && order["column_id"] as? Int == 12 && order["sorting"] as? Int ?? 0 <= -now)
+        #expect(orders().count == 1 && FakeServer.requests.count == 3)
+        // Pull requests as well. Without a number it lands at the bottom.
+        #expect(try await move(session(), 1001, to: right, .bottom, g.noPage) == [11: [1006], 12: [1005, 1007, 1001]])
+        #expect(try Set(sent(orders()[1]).keys) == ["column_id"])
+    }
+
+    @Test func movesInItsColumn() async throws {
+        let g = FakeIssue { $0.scopes = editing }
+        #expect(try await move(session(), to: left, .bottom, g.noPage) == [11: [1001, 1006, 1005]])
+        #expect(try await move(session(), 1006, to: left, .top, g.noPage) == [11: [1006, 1001, 1005]])
+    }
+
+    @Test func toTheTopTwiceInTheSameSecond() async throws {
+        let g = FakeIssue { $0.scopes = editing }, s = session()
+        for id in [1006, 1001, 1005] { #expect(try await move(s, id, to: left, .top, g.noPage)[11]?.first == id) }
+        let numbers = try orders().map { try #require(try sent($0)["sorting"] as? Int) }
+        #expect(numbers[1] < numbers[0] && numbers[2] < numbers[1])
+    }
+
+    // MARK: Labels
+
+    private let high = CardLabel(id: 1, name: "prio/high", color: nil), bug = CardLabel(id: 3, name: "bug", color: nil)
+
+    @Test func setsALabelAndTakesItAway() async throws {
+        let g = FakeIssue { $0.scopes = editing; $0.labels = [2, 3] }
+        // Gitea takes away the one that excludes it.
+        #expect(try await session().add(high, to: card(), of: "a/b", page: g.noPage).labels.map(\.id) == [1, 3])
+        #expect(try await session().remove(bug, from: card(), of: "a/b", page: g.noPage).labels.map(\.id) == [1])
+        #expect(orders().map { "\($0.httpMethod!) \($0.url!.absoluteString)" } == ["POST https://git.test/api/v1/repos/a/b/issues/5/labels", "DELETE https://git.test/api/v1/repos/a/b/issues/5/labels/3"])
+        #expect(try sent(orders()[0]) as? [String: [Int]] == ["labels": [1]] && FakeServer.requests.count == 4)
+    }
+
+    /// There a label can start something, for example a merge without anyone.
+    @Test func neverAtAPullRequest() async throws {
+        let g = FakeIssue { $0.scopes = editing }
+        var x: [String: Any] = ["id": 1001, "number": 1, "title": "t"]
+        x["pull_request"] = ["merged": false]
+        let pull = Card(try giteaDecoder().decode(IssueAnswer.self, from: JSONSerialization.data(withJSONObject: x)))
+        await #expect(throws: EditError.noLabelsOnPulls) { try await session().add(high, to: pull, of: "a/b", page: g.noPage) }
+        await #expect(throws: EditError.noLabelsOnPulls) { try await session().remove(bug, from: pull, of: "a/b", page: g.noPage) }
+        #expect(FakeServer.requests.isEmpty)
+    }
+
+    /// Gitea says 200 and does nothing.
+    @Test func labelIsGone() async throws {
+        let g = FakeIssue { $0.scopes = editing; $0.labels = [2, 3]; $0.repoLabels[1] = nil }
+        await #expect(performing: { try await session().add(high, to: card(), of: "a/b", page: g.noPage) }, throws: {
+            if case .labelGone(let c) = $0 as? EditError { c.labels.map(\.id) == [2, 3] } else { false }
+        })
+        #expect(orders().count == 1)
+        // Whoever wanted it off has what they wanted.
+        g.set { $0.repoLabels[3] = nil }
+        #expect(try await session().remove(bug, from: card(), of: "a/b", page: g.noPage).labels.map(\.id) == [2])
+        // Unless the issue itself is gone.
+        g.set { $0.readingFails = 404; $0.instead = (404, "", false) }
+        await #expect(throws: FetchError.http(404)) { try await session().remove(bug, from: card(), of: "a/b", page: g.noPage) }
+    }
+
+    // MARK: Both
+
+    /// Three different reasons for a 403, and only a missing scope brings up the page.
+    @Test(arguments: [(403, "project is closed", EditError.boardClosed), (403, "", .notAllowed), (423, "", .archived), (422, "", .boardChanged), (404, "", .boardChanged), (400, "bad", .refused("bad"))])
+    func moveRefused(_ code: Int, _ message: String, _ wanted: EditError) async throws {
+        let g = FakeIssue { $0.scopes = editing; $0.instead = (code, message, false) }
+        await #expect(throws: wanted) { try await move(session(), to: right, .top, g.noPage) }
+        #expect(FakeServer.requests.count == 1)
+    }
+    @Test(arguments: [(403, "", EditError.notAllowed), (423, "", .archived), (422, "bad", .refused("bad"))])
+    func labelRefused(_ code: Int, _ message: String, _ wanted: EditError) async throws {
+        let g = FakeIssue { $0.scopes = editing; $0.instead = (code, message, false) }
+        await #expect(throws: wanted) { try await session().add(high, to: card(), of: "a/b", page: g.noPage) }
+        await #expect(throws: wanted) { try await session().remove(bug, from: card(), of: "a/b", page: g.noPage) }
+        #expect(FakeServer.requests.count == 2)
+    }
+    @Test func boardFollowsNoRedirect() async throws {
+        let g = FakeIssue { $0.scopes = editing; $0.instead = (301, "", false) }
+        await #expect(throws: FetchError.http(301)) { try await move(session(), to: right, .top, g.noPage) }
+        await #expect(throws: FetchError.http(301)) { try await session().add(high, to: card(), of: "a/b", page: g.noPage) }
+        #expect(FakeServer.requests.count == 2)
+    }
+
+    /// Never twice, for each of the changes.
+    @Test(arguments: [502, -1005]) func boardUnclear(_ code: Int) async throws {
+        let g = FakeIssue { $0.labels = [2, 3] }, start = g.now
+        let all: [@Sendable (Session) async throws -> Bool] = [
+            { try await move($0, to: right, .top, g.noPage)[12] == [1005, 1007] },
+            { try await move($0, to: right, .bottom, g.noPage)[12] == [1007, 1005] },
+            { try await move($0, to: left, .bottom, g.noPage)[11] == [1001, 1006, 1005] },
+            { try await $0.add(high, to: card(), of: "a/b", page: g.noPage).labels.map(\.id) == [1, 3] },
+            { try await $0.remove(bug, from: card(), of: "a/b", page: g.noPage).labels.map(\.id) == [2] },
+        ]
+        for (i, change) in all.enumerated() {
+            func again(saved: Bool, readable: Bool = true) { g.set { $0 = start; $0.scopes = editing; $0.instead = (code, "", saved); $0.readingFails = readable ? nil : 502 } }
+            again(saved: true)
+            #expect(try await change(session()), "\(i)")
+            again(saved: false)
+            await #expect(throws: EditError.notSaved, "\(i)") { try await change(session()) }
+            again(saved: true, readable: false)
+            await #expect(throws: EditError.unclear, "\(i)") { try await change(session()) }
+            #expect(orders().count == 3 * (i + 1), "\(i)")
+        }
+    }
+
+    /// It arrived, but what is there now cannot be read. An expired token must not send it again either.
+    @Test(arguments: [401, 500]) func savedButNotReadable(_ code: Int) async throws {
+        let g = FakeIssue { $0.scopes = editing; $0.readingFails = code }
+        await #expect(throws: EditError.unclear) { try await move(session(), to: right, .top, g.noPage) }
+        await #expect(throws: EditError.unclear) { try await session().add(high, to: card(), of: "a/b", page: g.noPage) }
+        #expect(orders().count == 2)
+    }
+
+    /// Agreeing once is enough for everything.
+    @Test func oneConsentForEverything() async throws {
+        let g = FakeIssue(), s = session()
+        #expect(try await move(s, to: right, .top, g.page())[12] == [1005, 1007])
+        _ = try await s.add(high, to: card(), of: "a/b", page: g.noPage)
+        _ = try await s.remove(bug, from: card(), of: "a/b", page: g.noPage)
+        _ = try await s.tick(boxes()[0], in: card(), of: "a/b", page: g.noPage)
+        #expect(g.pages == ["read:repository write:issue openid"] && orders().count == 5)
     }
 
     // MARK: Consent

@@ -46,6 +46,8 @@ public actor Session: PullSource {
     private var renewal: (login: Login.ID, token: Task<String, any Error>)?
     /// A new consent that is just replacing the tokens. Nobody may refresh meanwhile.
     private var consenting: Task<Void, any Error>?
+    /// The last number that put a card at the top.
+    private var lastTop = 0
     /// Valid for one login.
     private var repos = RepoList(), conflicts = ConflictList()
 
@@ -176,6 +178,12 @@ public actor Session: PullSource {
             catch let e as SignInError { throw e } catch {}
         }
         return try result.get()
+    }
+
+    /// A number for `BoardWriter.move` below every one before, also after a restart of the app. Gitea itself counts up from 0.
+    func nextTop() -> Int {
+        lastTop = min(-Int(Date.now.timeIntervalSince1970), lastTop - 1)
+        return lastTop
     }
 
     /// Whether the login may write issues, as Gitea says right now. Another device may have changed that. `nil`: Gitea does not say.

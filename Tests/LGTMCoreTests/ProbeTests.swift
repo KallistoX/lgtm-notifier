@@ -370,7 +370,8 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
         #expect(same(back.text, first.text))
         #expect(await dom.window.names.count == 3)
         let after = try #require(dom.login), access = try #require(after.tokens?.access)
-        #expect(after.id == before.id && after.account == before.account && access != before.tokens?.access)
+        // The token itself may be the same: Gitea makes it from the entry and the time in whole seconds.
+        #expect(after.id == before.id && after.account == before.account)
 
         // This token can do nothing else: no merging, no commits, no rules.
         #expect(try await g.api("POST", "repos/dom/a/pulls/1/merge", #"{"Do":"merge"}"#, token: access).0 == 403)
@@ -462,6 +463,111 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
         let ready = try await wait(on: nil) { try await s.refresh(pull) }
         try await patient { try await s.merge(ready, page: dom.window) }
         #expect(await dom.window.names.count == shown + 1)
+    }
+
+    /// Moving cards and changing labels, for someone who administers the repository and for someone who only works on it.
+    @Test(.timeLimit(.minutes(2))) func movingAndLabels() async throws {
+        let g = try await ThrowawayGitea(program: giteaProgram!)
+        defer { g.stop() }
+        guard try await g.version().compare("28.1", options: .numeric) != .orderedAscending else { return }
+        @discardableResult func perform(_ method: String, _ path: String, _ content: String? = nil) async throws -> Data {
+            let (code, d) = try await g.api(method, "repos/dom/a\(path)", content)
+            guard code / 100 == 2 else { throw ThrowawayGitea.Failure(description: "\(method) \(path): \(code) \(String(decoding: d, as: UTF8.self))") }
+            return d
+        }
+        func make(_ path: String, _ content: String) async throws -> Int {
+            let d = try await perform("POST", path, content)
+            return try giteaDecoder().decode(Made.self, from: d).id
+        }
+        try g.place(#"{"client_id":"\#(try await g.create("LGTM").clientID)","merge_client_id":"\#(try await g.create("LGTM Merging").clientID)"}"#)
+        func device(_ name: String) async throws -> Device {
+            let d = Device { try await g.signIn(name); return try await g.consent($0) }
+            try await d.session.signIn(Server(base: g.base), method: .configured, retry: { false }, page: d.window)
+            return d
+        }
+        for (n, right) in [("eva", "read"), ("mia", "write")] {
+            #expect(try await g.createUser(n) == 201)
+            let (code, _) = try await g.api("PUT", "repos/dom/a/collaborators/\(n)", #"{"permission":"\#(right)"}"#)
+            #expect(code == 204)
+        }
+        let eva = try await device("eva"), pull = try giteaDecoder().decode(Made.self, from: try await perform("GET", "/issues/1")).id
+        for name in ["dom", "mia"] {
+            let d = try await device(name), s = d.session, page = d.window
+            /// What Gitea says to the same change without the app.
+            func say(_ what: String, _ who: Device, _ method: String, _ path: String, _ content: String? = nil) async throws {
+                let (code, answer) = try await g.api(method, "repos/dom/a\(path)", content, token: try #require(who.login?.tokens?.access))
+                print("PROBE \(name): \(what): \(code) \(String(decoding: answer.prefix(200), as: UTF8.self))")
+            }
+            var made: [Int] = []
+            for n in ["one", "two", "three"] { made.append(try await make("/issues", #"{"title":"\#(n)"}"#)) }
+            let board = try await make("/projects", #"{"title":"\#(name)"}"#)
+            let left = try await make("/projects/\(board)/columns", #"{"title":"Left"}"#), right = try await make("/projects/\(board)/columns", #"{"title":"Right"}"#)
+            for card in made + [pull] { try await perform("POST", "/projects/\(board)/columns/\(left)/issues/\(card)") }
+            let there = try #require(try await s.boards(s.repo("dom/a")).first { $0.id == board }), columns = try await s.columns(there)
+            let a = try #require(columns.first { $0.id == left }), b = try #require(columns.first { $0.id == right })
+            let cards = try await s.cards(a).cards
+            func card(_ id: Int) throws -> Card { try #require(cards.first { $0.id == id }) }
+            func move(_ id: Int, _ from: BoardColumn, _ to: BoardColumn, _ place: CardPlace, _ who: Device? = nil) async throws -> [Int: [Int]] {
+                try await (who?.session ?? s).move(card(id), from: from, to: to, place, pages: [left: 1, right: 1], page: who?.window ?? page).mapValues { $0.cards.map(\.id) }
+            }
+            let (one, two, three) = (made[0], made[1], made[2])
+
+            // To the top twice within a second, to the bottom, and in its own column. Pull requests as well.
+            #expect(try await move(one, a, b, .top)[right] == [one])
+            #expect(await page.names.count == 2)
+            #expect(try await move(two, a, b, .top)[right] == [two, one])
+            let both = try await move(three, a, b, .bottom)
+            #expect(both == [left: [pull], right: [two, one, three]])
+            #expect(try await move(pull, a, b, .top) == [left: [], right: [pull, two, one, three]])
+            #expect(try await move(pull, b, b, .bottom) == [right: [two, one, three, pull]])
+            #expect(try await move(three, b, b, .top) == [right: [three, two, one, pull]])
+            // Dragging in the browser numbers the whole column anew. Then the app again.
+            for (i, c) in [one, two, three, pull].enumerated() { try await perform("POST", "/projects/\(board)/issues/\(c)/move", #"{"column_id":\#(right),"sorting":\#(i)}"#) }
+            #expect(try await move(two, b, b, .top) == [right: [two, one, three, pull]])
+            #expect(try await move(one, b, b, .bottom) == [right: [two, three, pull, one]])
+            #expect(try await move(one, b, a, .bottom) == [left: [one], right: [two, three, pull]])
+
+            // Labels that exclude each other.
+            var ids: [Int] = []
+            for l in ["prio/high", "prio/low", "bug"] { ids.append(try await make("/labels", ##"{"name":"\##(l)","color":"#ee0701","exclusive":\##(l != "bug")}"##)) }
+            let all: [CardLabel] = try await s.labels("dom/a"), (high, low, bug) = (ids[0], ids[1], ids[2]), c = try card(one)
+            func label(_ id: Int) throws -> CardLabel { try #require(all.first { $0.id == id }) }
+            #expect(try await s.add(label(bug), to: c, of: "dom/a", page: page).labels.map(\.id) == [bug])
+            #expect(try await Set(s.add(label(high), to: c, of: "dom/a", page: page).labels.map(\.id)) == [bug, high])
+            #expect(try await Set(s.add(label(low), to: c, of: "dom/a", page: page).labels.map(\.id)) == [bug, low])
+            // Already there, and already gone.
+            #expect(try await Set(s.add(label(low), to: c, of: "dom/a", page: page).labels.map(\.id)) == [bug, low])
+            for _ in 1...2 { #expect(try await s.remove(label(low), from: c, of: "dom/a", page: page).labels.map(\.id) == [bug]) }
+            await #expect(throws: EditError.noLabelsOnPulls) { try await s.add(label(bug), to: card(pull), of: "dom/a", page: page) }
+            // Whoever may only read. The answer is not the one for a missing scope, so nothing asks again.
+            await #expect(throws: EditError.notAllowed) { try await move(one, a, b, .top, eva) }
+            await #expect(throws: EditError.notAllowed) { try await eva.session.add(label(high), to: c, of: "dom/a", page: eva.window) }
+            await #expect(throws: EditError.notAllowed) { try await eva.session.remove(label(bug), from: c, of: "dom/a", page: eva.window) }
+            try await say("moving without the right to write", eva, "POST", "/projects/\(board)/issues/\(one)/move", #"{"column_id":\#(right)}"#)
+
+            for l in ids { try await perform("DELETE", "/labels/\(l)") }
+            try await say("a label that is gone", d, "POST", "/issues/\(c.number)/labels", #"{"labels":[\#(high)]}"#)
+            await #expect(performing: { try await s.add(label(high), to: c, of: "dom/a", page: page) }, throws: { if case .labelGone(let now) = $0 as? EditError { now.labels.isEmpty } else { false } })
+            #expect(try await s.remove(label(bug), from: c, of: "dom/a", page: page).labels.isEmpty)
+
+            // A missing card, a missing column, a closed board and a missing one.
+            try await perform("DELETE", "/projects/\(board)/columns/\(right)/issues/\(three)")
+            try await say("a card that is gone", d, "POST", "/projects/\(board)/issues/\(three)/move", #"{"column_id":\#(right)}"#)
+            await #expect(throws: EditError.boardChanged) { try await move(three, b, a, .top) }
+            try await perform("PATCH", "/projects/\(board)", #"{"state":"closed"}"#)
+            try await say("a closed board", d, "POST", "/projects/\(board)/issues/\(two)/move", #"{"column_id":\#(left)}"#)
+            await #expect(throws: EditError.boardClosed) { try await move(two, b, a, .top) }
+            try await perform("PATCH", "/projects/\(board)", #"{"state":"open"}"#)
+            _ = try await g.api("PATCH", "repos/dom/a", #"{"archived":true}"#)
+            await #expect(throws: EditError.archived) { try await move(two, b, a, .top) }
+            await #expect(throws: EditError.archived) { try await s.add(label(high), to: c, of: "dom/a", page: page) }
+            _ = try await g.api("PATCH", "repos/dom/a", #"{"archived":false}"#)
+            try await perform("DELETE", "/projects/\(board)/columns/\(right)")
+            try await say("a column that is gone", d, "POST", "/projects/\(board)/issues/\(one)/move", #"{"column_id":\#(right)}"#)
+            await #expect(throws: EditError.boardChanged) { try await move(one, a, b, .top) }
+            try await perform("DELETE", "/projects/\(board)")
+            await #expect(throws: EditError.boardChanged) { try await move(one, a, a, .top) }
+        }
     }
 
     /// Own entries without `CUSTOM_SCHEMES` and without `lgtm.json`: A normal user creates them with the redirect to the port, another one types their

@@ -5,7 +5,9 @@ build=$HOME/build
 # Whoever changes the packages has to build the image again.
 cmp /repo/Package.resolved "$build/Package.resolved"
 # Everything, because the tests also read the cases, the code in Rust and the README. A list of folders would lack the next new one.
-tar -C /repo --exclude=./.git --exclude=./.build --exclude=./notifier/target -cf - . | tar -C "$build" -xf -
+# Not "." itself: On a folder shared with a Mac its time can change while tar reads it, and then tar gives up. A file that changes still stops it.
+find /repo -mindepth 1 -maxdepth 1 ! -name .git ! -name .build ! -name .claude -printf '%P\0' \
+  | tar -C /repo --exclude=notifier/target --exclude=.claude --null -cf - -T - | tar -C "$build" -xf -
 cd "$build"
 gitea --version
 result=0

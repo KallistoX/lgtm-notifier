@@ -83,10 +83,10 @@ public struct SampleSource: PullSource {
     public init(now: Date = .now) { days = max(0, Int(now.timeIntervalSince(Self.recorded) / 86400)) }
 
     static var file: URL { Bundle.module.url(forResource: "sample", withExtension: "json")! }
-    /// What someone has ticked. Every copy of this source shares it, a new one starts over.
-    let edited = EditedTexts()
+    /// What someone has changed. Every copy of this source shares it, a new one starts over.
+    let edited = SampleEdits()
     private func data() throws -> Contents {
-        let raw = try Data(contentsOf: Self.file), texts = edited.all
+        let raw = try Data(contentsOf: Self.file), texts = edited.now.texts
         // The answers of Gitea cannot be changed once they are read, so it happens before.
         guard !texts.isEmpty, var file = try JSONSerialization.jsonObject(with: raw) as? [String: Any], var repos = file["repos"] as? [String: [String: Any]]
         else { return try giteaDecoder().decode(Contents.self, from: raw) }
@@ -163,16 +163,18 @@ public struct SampleSource: PullSource {
     private func detail(_ v: Pull) throws -> Repo.Detail? { try data().repos[v.repo]?.details[String(v.pr.number)] }
 }
 
-/// Changed texts of the sample, by "owner/repo#number".
-final class EditedTexts: @unchecked Sendable {
-    typealias Text = (text: String, version: Int)
-    private let lock = NSLock()
-    private var texts: [String: Text] = [:]
-    var all: [String: Text] { lock.withLock { texts } }
-    subscript(id: String) -> Text? {
-        get { lock.withLock { texts[id] } }
-        set { lock.withLock { texts[id] = newValue } }
+/// What is different from the files of the sample.
+final class SampleEdits: @unchecked Sendable {
+    struct State {
+        /// By "owner/repo#number".
+        var texts: [String: (text: String, version: Int)] = [:], labels: [String: [LabelAnswer]] = [:]
+        /// The numbers of the cards in a column, from the top.
+        var columns: [BoardColumn.ID: [Int]] = [:]
     }
+    private let lock = NSLock()
+    private var state = State()
+    var now: State { lock.withLock { state } }
+    func change(_ c: (inout State) -> Void) { lock.withLock { c(&state) } }
 }
 
 /// Lets at most as many tasks through at once as there are slots.
