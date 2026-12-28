@@ -42,16 +42,6 @@ jobs:
           cache-to: type=gha,scope=rust-tests-${{ matrix.arch }},mode=max
       - name: The tests of the notifier, with a real Gitea
         run: docker run --rm --network none -e WITH_GITEA=1 lgtm-rust-tests:ci
-      - name: Build Gitea and the app's side for the whole path
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Containerfile
-          target: gitea-probe
-          load: true
-          tags: lgtm-gitea-probe:ci
-          cache-from: type=gha,scope=tests-${{ matrix.arch }}
-          cache-to: type=gha,scope=tests-${{ matrix.arch }},mode=max
       - name: Which version this is going to be
         run: echo "VERSION=$(cat "$VERSION_FILE")" >> "$GITHUB_ENV"
       - name: Build the image
@@ -79,9 +69,9 @@ jobs:
           docker pull -q "$IMAGE:1.0.3@sha256:56a071e42626ac4c5eeef2bf425ccf19abdea0e0b7a688be7c8c9bdf3c17fea6"
           docker tag "$IMAGE@sha256:56a071e42626ac4c5eeef2bf425ccf19abdea0e0b7a688be7c8c9bdf3c17fea6" "lgtm-notifier-swift:${{ matrix.arch }}"
       - name: The whole path, from the first start to a notification, side by side with Swift
-        run: ENGINE=docker tools/end-to-end/run.sh "lgtm-notifier:${{ matrix.arch }}" lgtm-gitea-probe:ci "lgtm-notifier-swift:${{ matrix.arch }}"
+        run: ENGINE=docker tools/end-to-end/run.sh "lgtm-notifier:${{ matrix.arch }}" lgtm-rust-tests:ci "lgtm-notifier-swift:${{ matrix.arch }}"
       - name: The same with a QR code instead of the file
-        run: SETUP=qr-code ENGINE=docker tools/end-to-end/run.sh "lgtm-notifier:${{ matrix.arch }}" lgtm-gitea-probe:ci
+        run: SETUP=qr-code ENGINE=docker tools/end-to-end/run.sh "lgtm-notifier:${{ matrix.arch }}" lgtm-rust-tests:ci
       - name: Keep exactly this image
         run: docker save -o "${{ matrix.arch }}.tar" "lgtm-notifier:${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -303,6 +303,8 @@ podman run --rm --network none localhost/lgtm-rust-tests
 
 They also send to a real ntfy, with and without a login. With `-e WITH_GITEA=1` they start a real Gitea as well. That takes about a minute longer.
 
+[`samples/`](samples/) holds what app and notifier have sent each other. Both have to read it, now and in every later version, so these files never change.
+
 ### The rules
 
 App and notifier have to decide alike when a pull request is ready. That is in `Sources/LGTMCore/Rules/` for Swift, in `notifier/src/rules/` for Rust, and nowhere else. When there is a notification is only decided in Rust. Whoever changes a rule changes it in both languages, in the same pull request. The CI is red if one of these finds something:
@@ -314,7 +316,7 @@ App and notifier have to decide alike when a pull request is ready. That is in `
 | List of fields, part of the comparison and of the cases | a rule asks for a field of Gitea that the invented answers do not have, or for finding pull requests one that no case in `cases/reading/` has |
 | `notifier/tests/sparing.rs` | in one of 100 invented sequences, before a new version 400, loading only what changed finds something else than loading everything |
 | `notifier/tests/real_gitea.rs` | the same, while a real Gitea goes through everything that can happen to a pull request. Only before a new version, and with `WITH_GITEA=1` |
-| `RuleGuardTests` | a field that decides something is used outside of the rules |
+| `RuleGuardTests`, `notifier/tests/rule_guard.rs` | a field that decides something is used outside of the rules |
 
 If the comparison finds a difference, it prints it in the form of a case. Decide what is right, fix the other language, and put it into `cases/`. The comparison by hand, after Swift has written down what it decided:
 
@@ -327,16 +329,16 @@ podman run --rm --network none -v /tmp/comparison:/comparison:ro localhost/lgtm-
 
 ### The whole path
 
-Takes the finished image and the `compose.yaml` from this README, a real Gitea and a stand-in for the relay. From the first start to a notification, then a new container, other settings, a token that was deleted, one that may do too little, and whether it only asks for what changed. It needs the image of the Gitea probe from above:
+Takes the finished image and the `compose.yaml` from this README, a real Gitea and a stand-in for the relay. From the first start to a notification, then a new container, other settings, a token that was deleted, one that may do too little, and whether it only asks for what changed. It needs the image with the tests of the notifier from above, which also plays the iPhone:
 
 ```bash
-tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe
+tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-rust-tests
 ```
 
 With a third image, two notifiers run side by side and have to send the same. In between they swap their images and later swap back, each on its own volume. That shows that one can take over from the other. GitHub runs it before each version with the last one in Swift:
 
 ```bash
-tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-gitea-probe ghcr.io/kallistox/lgtm-notifier:1.0.3
+tools/end-to-end/run.sh localhost/lgtm-notifier localhost/lgtm-rust-tests ghcr.io/kallistox/lgtm-notifier:1.0.3
 ```
 
 ## Questions, bugs and releases

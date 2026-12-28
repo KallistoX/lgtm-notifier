@@ -284,7 +284,7 @@ private func code(_ p: PushKeys) -> SetupCode { p.code(relay: "push.test", gitea
 
 /// Written on 2026-12-25 and never again: Every later version has to read them. If one of these fails, the format needs a new version.
 @Suite(.crypto) struct FormatSampleTests {
-    private static let folder = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Samples")
+    private static let folder = repoFolder.appending(path: "samples")
     private func sample(_ name: String) throws -> Data { try Data(contentsOf: Self.folder.appending(path: name)) }
 
     @Test func settings() throws {
@@ -298,7 +298,7 @@ private func code(_ p: PushKeys) -> SetupCode { p.code(relay: "push.test", gitea
     }
     /// Encrypted with a third implementation, `cryptography` for Python, for the keys in `stored`.
     @Test func message() throws {
-        let p = try JSONDecoder().decode(PushKeys.self, from: sample("stored/push-keys.json")), now = Date(timeIntervalSince1970: 1_798_000_000)
+        let p = try JSONDecoder().decode(PushKeys.self, from: Data(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Samples/stored/push-keys.json"))), now = Date(timeIntervalSince1970: 1_798_000_000)
         let info: [AnyHashable: Any] = ["relay": ["v": 1, "type": "notification", "payload": try sample("message-v1.bin").base64url]]
         #expect(p.receiver(.neutral).open(info, at: now) == PushMessage(to: p.secret.address, at: now, .notice("probe")))
     }

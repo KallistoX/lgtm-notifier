@@ -6,8 +6,10 @@ import Testing
 
 private let stand = ProcessInfo.processInfo.environment["LGTM_STAND"].map { URL(filePath: $0) }
 
-/// The finished image, set up the way the README says. Only runs in tools/end-to-end, which also starts the containers. This side plays the iPhone and the
-/// person who uses Gitea. With two notifiers, both have to get through every step, and to send the same.
+/// Nothing runs this any more: `notifier/tests/end_to_end.rs` does the same in Rust. It goes together with the rest of Swift.
+///
+/// The finished image, set up the way the README says. This side plays the iPhone and the person who uses Gitea. With two notifiers, both have to get
+/// through every step, and to send the same.
 @Suite(.enabled(if: stand != nil), .crypto) struct EndToEndTests {
     private struct Arrived: Decodable {
         struct Message: Decodable { let payload: String; let collapse_id: String; let ttl: Int }

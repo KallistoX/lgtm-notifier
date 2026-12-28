@@ -1,7 +1,7 @@
 #!/bin/bash
 # The finished image from the first start to a notification: set up with the compose block from the README, with a real Gitea and a stand-in for the relay.
 #
-#   tools/end-to-end/run.sh <image> <gitea-probe-image> [<another-image>]
+#   tools/end-to-end/run.sh <image> <rust-tests-image> [<another-image>]
 #
 # With another image, a second notifier runs beside the first one, with that image and a relay of its own. Both have to send the same. And each new container
 # changes to the image of the other one, on the same volume: there, and later back again.
@@ -43,10 +43,10 @@ mkdir "$work/certs"
 "$engine" network create --internal "$name" >/dev/null
 "$engine" run -d --name "$name-stand" --network "$name" --network-alias relay.test --network-alias beside.test --network-alias git.test --memory 6g \
     -e LGTM_SETUP="$setup" -e LGTM_RELAYS="${relays[*]:0:${#images[@]}}" \
-    -v "$repo:/repo:ro" "$stand_image" bash /repo/tools/end-to-end/stand.sh >/dev/null
+    -v "$repo/tools/end-to-end/stand.sh:/stand.sh:ro" "$stand_image" bash /stand.sh >/dev/null
 "$engine" run -d --name "$name-relay" --network "container:$name-stand" --memory 256m \
     -v "$work/certs:/certs:ro" -v "$repo/tools/end-to-end/relay.py:/relay.py:ro" \
-    -v "$repo/Tests/LGTMCoreTests/Samples/pairing.json:/pairing.json:ro" "$python" python -u /relay.py >/dev/null
+    -v "$repo/samples/pairing.json:/pairing.json:ro" "$python" python -u /relay.py >/dev/null
 
 # The way the README says it. Only what the test needs is different, and that is in a file of its own.
 folder() {
@@ -67,7 +67,7 @@ Y
     cp "$work/certs/ca.crt" "$folder/secrets/"
 }
 for n in "${!images[@]}"; do folder "$n"; done
-secret() { for n in "${!images[@]}"; do stand cat "/home/probe/stand/$1${2:+-${relays[$n]}}" > "$work/$n/lgtm-notifier/secrets/$1"; done; }
+secret() { for n in "${!images[@]}"; do stand cat "/stand/$1${2:+-${relays[$n]}}" > "$work/$n/lgtm-notifier/secrets/$1"; done; }
 each() { for n in "${!images[@]}"; do compose "$n" "$@" 2>&1; done; }
 # Each notifier gets the image of the other one.
 change() {
@@ -80,7 +80,7 @@ change() {
 
 # The test plays the person with the iPhone. For everything on this machine it leaves a word here.
 while [ "$("$engine" inspect -f '{{.State.Running}}' "$name-stand")" = true ]; do
-    word=$(stand cat /home/probe/stand/ask 2>/dev/null || true)
+    word=$(stand cat /stand/ask 2>/dev/null || true)
     case $word in
         "") sleep 0.5; continue ;;
         up) secret gitea-token; [ "$setup" = qr-code ] || secret setup-code each; reply=$(each up -d) ;;
@@ -94,9 +94,10 @@ while [ "$("$engine" inspect -f '{{.State.Running}}' "$name-stand")" = true ]; d
         token) secret gitea-token; reply=done ;;
         health) reply=$(for n in "${!images[@]}"; do "$engine" inspect -f '{{.State.Health.Status}}' "$name-$n-lgtm-notifier-1"; done) ;;
         log) reply=$(each logs --no-color) ;;
-        *) echo "Unknown: $word" >&2; exit 1 ;;
+        # If the test has ended just now, Docker writes that here instead of a word.
+        *) [ "$("$engine" inspect -f '{{.State.Running}}' "$name-stand")" = true ] || continue; echo "Unknown: $word" >&2; exit 1 ;;
     esac
-    stand sh -c 'cd /home/probe/stand && cat > answer.new && rm ask && mv answer.new answer' <<< "$reply"
+    stand sh -c 'cd /stand && cat > answer.new && rm ask && mv answer.new answer' <<< "$reply"
 done
 "$engine" logs "$name-stand" 2>&1 | tail -40
 [ "$("$engine" inspect -f '{{.State.ExitCode}}' "$name-stand")" = 0 ]

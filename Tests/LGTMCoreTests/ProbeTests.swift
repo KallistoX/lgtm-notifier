@@ -349,6 +349,8 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
         let first = try await issue(dom)
         print("PROBE the text arrives as it was sent: \(same(first.text, text))")
         guard first.canTick else {
+            // Only an old Gitea may lack this. A new one that leaves it out takes the checkboxes away from the app.
+            #expect(try await g.version().compare("28.1", options: .numeric) == .orderedAscending)
             await #expect(throws: EditError.notSupported) { try await s.tick(boxes(first.text)[0], in: first, of: "dom/a", page: dom.window) }
             return
         }

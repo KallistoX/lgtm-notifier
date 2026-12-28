@@ -1,8 +1,11 @@
-//! What both languages have to read the same way. `Samples/` was written by the Swift side, `Samples/rust/` by this one.
+//! What both languages have to read the same way. `samples/` was written by the Swift side, `samples/rust/` by this one.
 //!
 //! Written once and never again: every later version has to read them. If one of these fails, the format needs a new version.
 
-use hpke::{Deserializable, Kem, OpModeR, aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256, single_shot_open};
+#[path = "common/iphone.rs"]
+mod iphone;
+
+use iphone::IPhone;
 use lgtm_notifier::{
     date::Date,
     json,
@@ -34,7 +37,7 @@ const SENDER: [u8; 32] = [5; 32];
 const PAIRING: [u8; 32] = [6; 32];
 
 fn folder() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../Tests/LGTMCoreTests/Samples")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples")
 }
 fn sample(name: &str) -> Vec<u8> {
     fs::read(folder().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -43,24 +46,15 @@ fn code() -> SetupCode {
     SetupCode::parse(&String::from_utf8(sample("setup-code-v1.txt")).unwrap()).unwrap()
 }
 
-// MARK: What the iPhone does
-
-fn receiving_key() -> <X25519HkdfSha256 as Kem>::PrivateKey {
-    <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&RECEIVING).unwrap()
-}
-fn public_key() -> [u8; 32] {
-    use hpke::Serializable;
-    X25519HkdfSha256::sk_to_pk(&receiving_key()).to_bytes().into()
+fn iphone() -> IPhone {
+    IPhone { secret: SECRET, receiving: RECEIVING, slot: SLOT, signing: SIGNING }
 }
 fn opened(message: &[u8]) -> Vec<u8> {
-    assert_eq!((message.len(), message[0]), (1549, 1));
-    let key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(&message[1..33]).unwrap();
-    single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &receiving_key(), &key, b"lgtm/notification/v1", &message[33..], b"").unwrap()
+    assert_eq!(message.len(), 1549);
+    iphone().notification(message).unwrap()
 }
-/// The signature has to belong to the key in the content.
 fn opened_state(sealed: &[u8]) -> Vec<u8> {
-    let id = |c: &[u8]| json::bytes32(&serde_json::from_slice::<Value>(c).ok()?["id"]);
-    Slot::State.open(sealed, &SLOT, id).unwrap()
+    iphone().state(sealed).unwrap()
 }
 
 // MARK: From Swift
@@ -72,6 +66,7 @@ fn setup_code_from_swift() {
     assert_eq!(c.verify_key, SenderKey::from_bytes(SIGNING).id());
     assert_eq!(c.address.text(), format!("pra_{}", base64url(sha256(&[b"push-relay/v1/address\0", &SECRET[..]].concat()))));
     assert_eq!(c.text().as_bytes(), sample("setup-code-v1.txt").trim_ascii());
+    assert_eq!(c.text(), iphone().code("push.test", "git.example"));
 }
 
 fn choice() -> Choice {
@@ -86,7 +81,7 @@ fn choice() -> Choice {
     }
 }
 fn settings() -> Settings {
-    Settings { number: 7, public_key: public_key(), choice: choice(), accepted: Some(vec![7; 32]), misunderstood: false }
+    Settings { number: 7, public_key: iphone().public_key(), choice: choice(), accepted: Some(vec![7; 32]), misunderstood: false }
 }
 #[test]
 fn settings_from_swift() {
@@ -246,9 +241,9 @@ fn write() {
     let put = |name: &str, d: Vec<u8>| fs::write(to.join(name), d).unwrap();
     let (sender, c) = (SenderKey::from_bytes(SENDER), code());
     put("state-v1.bin", state().seal(&c, &sender).unwrap());
-    put("message-notice-v1.bin", Content::Notice(Notice::NewSender).seal(&c.address, AT, &public_key()).unwrap());
-    put("message-several-v1.bin", Content::Several(9).seal(&c.address, AT, &public_key()).unwrap());
-    put("message-item-v1.bin", item().seal(&c.address, AT, &public_key()).unwrap());
+    put("message-notice-v1.bin", Content::Notice(Notice::NewSender).seal(&c.address, AT, &iphone().public_key()).unwrap());
+    put("message-several-v1.bin", Content::Several(9).seal(&c.address, AT, &iphone().public_key()).unwrap());
+    put("message-item-v1.bin", item().seal(&c.address, AT, &iphone().public_key()).unwrap());
     put("memory.json", json::sorted(&memory()));
     put("settings-v1.bin", Slot::Settings.seal(json::sorted(&settings()), &SLOT, &SenderKey::from_bytes(SIGNING)).unwrap());
     put("pairing-v1.bin", seal(&c.text(), &PairingKey::from_bytes(PAIRING).line()).unwrap());

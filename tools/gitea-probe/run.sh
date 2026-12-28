@@ -15,7 +15,7 @@ LGTM_GITEA=/usr/local/bin/gitea swift test --disable-automatic-resolution > "$bu
 # What Gitea answers where the app gets along with every answer.
 grep -E '^PROBE ' "$build/log" || true
 grep -E 'error:|recorded an issue|Fatal|Suite ProbeTests|Test run with' "$build/log" | sort -u || true
-# After a crash none of the lines above say where it was.
-[ "$result" = 0 ] || { tail -n 150 "$build/log"; exit "$result"; }
+# After a crash none of the lines above say where it was. The thread that crashed comes first, the other threads after it are more than 150 lines.
+[ "$result" = 0 ] || { grep -a -m 1 -A 80 'Program crashed' "$build/log" || true; tail -n 150 "$build/log"; exit "$result"; }
 # Without the probe, green would be worthless.
 grep -q 'Suite ProbeTests passed' "$build/log"

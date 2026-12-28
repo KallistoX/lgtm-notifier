@@ -1,4 +1,4 @@
-//! What decides: when a pull request is ready, and when there is a notification. The same as `Sources/LGTMCore/Rules/` in Swift, where the app has it from.
+//! What decides: when a pull request is ready, and when there is a notification. The app decides the same, in Swift.
 //!
 //! Both have to pass every case in `cases/`, and every place in here has to be reached by one. No network, no clock and no files in here.
 

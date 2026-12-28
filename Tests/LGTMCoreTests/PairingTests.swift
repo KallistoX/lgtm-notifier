@@ -220,7 +220,7 @@ extension NetworkTests { @Suite(.timeLimit(.minutes(1))) @MainActor struct Paire
 
 /// The values come from push-relay and from the notifier. All of them have to agree.
 @Suite(.crypto) struct PairingSampleTests {
-    private static let folder = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Samples")
+    private static let folder = repoFolder.appending(path: "samples")
     private func sample(_ name: String) throws -> Data { try Data(contentsOf: Self.folder.appending(path: name)) }
     private let key = Data(repeating: 6, count: 32)
 

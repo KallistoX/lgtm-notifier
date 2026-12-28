@@ -4,7 +4,7 @@ import Testing
 
 /// Written by the notifier, see `notifier/tests/samples.rs`. The app has to read what it sends.
 @Suite(.crypto) struct RustSampleTests {
-    private static let folder = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Samples")
+    private static let folder = repoFolder.appending(path: "samples")
     private func sample(_ name: String) throws -> Data { try Data(contentsOf: Self.folder.appending(path: name)) }
     private let at = Date(timeIntervalSince1970: 1_798_000_000), sender = Data(repeating: 5, count: 32)
 

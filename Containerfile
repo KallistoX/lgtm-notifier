@@ -6,7 +6,7 @@
 ARG GITEA=28.5.0@sha256:619803f3608fee9d3689e7747343f09ca341230a0c32122740802609b097fa3d
 ARG NTFY=v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
 
-# Swift's compiler and packages, for the tests of LGTMCore and for the person in tools/end-to-end.
+# Swift's compiler and packages, for the tests of LGTMCore.
 FROM --platform=$BUILDPLATFORM docker.io/library/swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 AS packages
 WORKDIR /build
 COPY Package.swift Package.resolved ./
@@ -38,7 +38,7 @@ COPY . /repo
 # So /build can be in memory.
 CMD ["bash", "-euc", "cp -r /repo/. /build; tar -xf /compiled.tar; swift test --disable-automatic-resolution 2>&1 | tee /tests.out; exit ${PIPESTATUS[0]}"]
 
-# The notifier in Rust, with its tests. It needs a network only to get ready, not to run:
+# The notifier in Rust, with its tests, and the iPhone in tools/end-to-end. It needs a network only to get ready, not to run:
 # `podman build --format docker --target rust-tests -t lgtm-rust-tests -f Containerfile .` and then `podman run --rm --network none lgtm-rust-tests`
 FROM docker.io/library/rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS rust
 
@@ -55,7 +55,7 @@ ENV CARGO_PROFILE_DEV_DEBUG=0
 COPY notifier/Cargo.toml notifier/Cargo.lock ./
 # The packages hardly ever change. Compiled with a program that does nothing, they stay in a layer of their own.
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo test --locked --no-run && cargo clippy --locked --all-targets && rm -r src
-COPY Tests/LGTMCoreTests/Samples ../Tests/LGTMCoreTests/Samples/
+COPY samples ../samples/
 COPY cases ../cases/
 COPY tools/drift-check ../tools/drift-check/
 # The table of messages.

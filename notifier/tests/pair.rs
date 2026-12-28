@@ -154,7 +154,7 @@ fn until(what: impl Fn() -> bool) {
 /// The relay itself has to pass them as well.
 #[test]
 fn the_mailboxes_are_like_the_real_ones() {
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../Tests/LGTMCoreTests/Samples/pairing.json");
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../samples/pairing.json");
     let all: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     let sequences = all["sequences"].as_array().unwrap();
     assert!(sequences.len() > 5);

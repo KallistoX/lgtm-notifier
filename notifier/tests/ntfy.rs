@@ -520,7 +520,7 @@ fn settings_that_do_not_belong_to_the_way() {
     let mut n = r.notifier_with(&[("DETAILS", "full")]);
     r.rounds(&mut n, 1);
     assert!(r.said().contains("GITEA_URL is missing") && r.gitea_server.count("") == 0);
-    let code = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Tests/LGTMCoreTests/Samples/setup-code-v1.txt")).unwrap();
+    let code = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../samples/setup-code-v1.txt")).unwrap();
     r.delete("ntfy-url");
     r.write("setup-code", &code);
     let mut n = r.full();
