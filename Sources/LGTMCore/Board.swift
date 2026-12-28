@@ -67,9 +67,13 @@ public struct Card: Identifiable, Hashable, Sendable {
     /// Gitea leaves a card in its column when it is done.
     public let state: State
     public let checklist: Checklist?
+    /// Counts the changes of the text. With it, Gitea notices that someone else was faster.
+    let contentVersion: Int?
     public let url: URL?
     public let author: String?
     public let createdAt: Date?
+    /// `false`: This Gitea is too old for it.
+    public var canTick: Bool { contentVersion != nil }
 }
 
 /// How far the checkboxes in a text are.
@@ -81,18 +85,9 @@ public struct Checklist: Hashable, Sendable {
     init?(_ text: String) {
         // Most texts have none, and taking a long one apart takes a while.
         guard text.contains(/\[[ xX]\]\s/) else { return nil }
-        let boxes = Self.boxes(Block.parse(text, .init(more: "", image: "")))
+        let boxes = Block.parse(text, .init(more: "", image: "")).checkboxes
         guard !boxes.isEmpty else { return nil }
-        self.init(done: boxes.count { $0 }, total: boxes.count)
-    }
-    private static func boxes(_ blocks: [Block]) -> [Bool] {
-        blocks.flatMap { b -> [Bool] in
-            switch b {
-            case .item(_, _, .checkbox(let done)): [done]
-            case .quote(let inner), .details(_, let inner): boxes(inner)
-            default: []
-            }
-        }
+        self.init(done: boxes.count { $0.done }, total: boxes.count)
     }
 }
 

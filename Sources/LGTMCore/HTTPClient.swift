@@ -60,6 +60,13 @@ struct HTTPClient: Sendable {
     }
 }
 
+extension URLError {
+    /// Nothing was sent for certain. With every other error, a request may have done its work.
+    var neverArrived: Bool {
+        [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed, .serverCertificateUntrusted].contains(code)
+    }
+}
+
 final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
                     newRequest: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }

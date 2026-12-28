@@ -120,6 +120,56 @@ import Testing
         #expect(cards.contains { $0.checklist.map { $0.done == $0.total } == true } && cards.contains { $0.checklist.map { 0 < $0.done && $0.done < $0.total } == true })
     }
 
+    /// The mark is there exactly where an open issue is on a board.
+    @Test func marksRepositoriesWithABoard() async throws {
+        let s = SampleSource(now: Self.day), repos = try await s.allRepos()
+        var wanted = Set<String>()
+        for r in repos {
+            for b in try await s.boards(r) {
+                for c in try await s.columns(b) where try await s.cards(c).cards.contains(where: { !$0.isPull && $0.state == .open }) { wanted.insert(r.name) }
+            }
+        }
+        #expect(try await s.reposWithBoard(repos) == wanted && !wanted.isEmpty && wanted.count < repos.count)
+        #expect(try await s.reposWithBoard([]).isEmpty)
+    }
+
+    private static let noPage = TestWindow { _ in Issue.record("no page expected"); throw CancellationError() }
+    private static func boxes(_ text: String) -> [Checkbox] { Block.parse(text, .init(more: "", image: "")).checkboxes }
+
+    /// Also without a Gitea, and without asking for anything. It stays until the app forgets the source.
+    @Test func ticksAnIssue() async throws {
+        let s = SampleSource(now: Self.day), repo = try await s.repo("example/tide-clock")
+        let c = try #require(try await s.issues(repo)?.first { $0.checklist.map { $0.done < $0.total } == true }), box = try #require(Self.boxes(c.text).first { !$0.done })
+        #expect(c.canTick)
+        let new = try await s.tick(box, in: c, of: repo.name, page: Self.noPage)
+        #expect(new.checklist == Checklist(done: c.checklist!.done + 1, total: c.checklist!.total) && new.id == c.id && new.text.utf8.count == c.text.utf8.count && new != c)
+        #expect(try await s.issues(repo)?.first { $0.id == c.id } == new)
+        var onBoard: Card?
+        for b in try await s.boards(repo) { for column in try await s.columns(b) { onBoard = try await s.cards(column).cards.first { $0.id == c.id } ?? onBoard } }
+        #expect(onBoard == new)
+        // From the old text, nothing gets overwritten.
+        await #expect(throws: EditError.textChanged(new)) { try await s.tick(box, in: c, of: repo.name, page: Self.noPage) }
+        let back = try await s.tick(try #require(Self.boxes(new.text).first { $0.place == box.place }), in: new, of: repo.name, page: Self.noPage)
+        #expect(back.text == c.text)
+        #expect(try await SampleSource(now: Self.day).issues(repo)?.first { $0.id == c.id }?.text == c.text)
+        await #expect(throws: FetchError.notInSample) { try await s.tick(box, in: c, of: "example/toolshed", page: Self.noPage) }
+        await #expect(throws: FetchError.notInSample) { try await s.tick(box, in: c, of: "example/none", page: Self.noPage) }
+    }
+
+    /// The one of Renovate, with a comment behind it.
+    @Test func ticksAPullRequest() async throws {
+        let s = SampleSource(now: Self.day), all = try await s.load().pulls
+        let v = try #require(all.first { $0.id == "example/toolshed#305" }), text = try #require(v.pr.body), box = try #require(Self.boxes(text).first)
+        let new = try await s.tick(box, in: v, page: Self.noPage)
+        #expect(new.id == v.id && Self.boxes(new.pr.body ?? "").map(\.done) == [!box.done] && new.checks.count == v.checks.count && new.files?.count == v.files?.count && new.standing == v.standing)
+        let after = try await s.load().pulls
+        #expect(after.first { $0.id == v.id }?.pr.body == new.pr.body)
+        #expect(Set(after.map { "\($0.id) \($0.pr.body ?? "")" }).symmetricDifference(all.map { "\($0.id) \($0.pr.body ?? "")" }).count == 2)
+        do { _ = try await s.tick(box, in: v, page: Self.noPage); Issue.record("should have failed") } catch EditError.textChanged(let c) { #expect(c.isPull && c.number == 305 && c.text == new.pr.body && c.title == v.pr.title) }
+        try await s.setUpEditing(page: Self.noPage)
+        try await s.forgetEditing(page: Self.noPage)
+    }
+
     /// From a card one gets to the pull request, so both have to be the same.
     @Test func cardsMatchThePullRequests() async throws {
         let s = SampleSource(now: Self.day), pulls = try await s.load().pulls
@@ -129,7 +179,8 @@ import Testing
                 for c in try await s.columns(b) {
                     for card in try await s.cards(c).cards where card.isPull && card.state == .open {
                         found += 1
-                        #expect(pulls.first { $0.id == "\(r.name)#\(card.number)" }?.pr.title == card.title, "\(card.number)")
+                        let v = pulls.first { $0.id == "\(r.name)#\(card.number)" }
+                        #expect(v?.pr.title == card.title && v?.pr.body ?? "" == card.text, "\(card.number)")
                     }
                 }
             }

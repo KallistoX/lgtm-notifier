@@ -83,22 +83,34 @@ public struct SampleSource: PullSource {
     public init(now: Date = .now) { days = max(0, Int(now.timeIntervalSince(Self.recorded) / 86400)) }
 
     static var file: URL { Bundle.module.url(forResource: "sample", withExtension: "json")! }
+    /// What someone has ticked. Every copy of this source shares it, a new one starts over.
+    let edited = EditedTexts()
     private func data() throws -> Contents {
-        try giteaDecoder().decode(Contents.self, from: Data(contentsOf: Self.file))
+        let raw = try Data(contentsOf: Self.file), texts = edited.all
+        // The answers of Gitea cannot be changed once they are read, so it happens before.
+        guard !texts.isEmpty, var file = try JSONSerialization.jsonObject(with: raw) as? [String: Any], var repos = file["repos"] as? [String: [String: Any]]
+        else { return try giteaDecoder().decode(Contents.self, from: raw) }
+        for (name, r) in repos {
+            repos[name]?["pulls"] = (r["pulls"] as? [[String: Any]] ?? []).map { p in
+                p.merging((p["number"] as? Int).flatMap { texts["\(name)#\($0)"] }.map { ["body": $0.text] } ?? [:]) { $1 }
+            }
+        }
+        file["repos"] = repos
+        return try giteaDecoder().decode(Contents.self, from: JSONSerialization.data(withJSONObject: file))
     }
     /// In the sample everything concerns the user that was not opened by a bot.
     private static func foreign(_ p: PullRequest) -> Bool { p.user.login.hasSuffix("-bot") }
 
     /// Everything is already there, so there is nothing to report on the way.
     public func load(_ s: RepoLevels, including: Set<Pull.ID>, asking _: Set<Pull.ID>, report _: @escaping ProgressReporter) async throws -> Overview {
-        let everything = try load()
+        let everything = try overview()
         let dropped = Set(everything.pulls.filter {
             switch s.level($0.repo, canMerge: true) { case .all: false; case .mine: Self.foreign($0.pr); case .hidden: true }
         }.map(\.id))
         return Overview(pulls: everything.pulls.filter { !dropped.contains($0.id) || including.contains($0.id) }, notLoaded: everything.notLoaded,
                      leftOut: dropped.subtracting(including), onRequest: dropped.intersection(including), completeRepos: everything.completeRepos, mergeableRepos: everything.mergeableRepos)
     }
-    private func load() throws -> Overview {
+    func overview() throws -> Overview {
         let d = try data()
         let v = d.repos.flatMap { name, r in
             r.pulls.compactMap { p in
@@ -149,6 +161,18 @@ public struct SampleSource: PullSource {
         return Pull(repo: g.repo, pr: p, checks: d.checks, files: d.files, protection: .unprotected)
     }
     private func detail(_ v: Pull) throws -> Repo.Detail? { try data().repos[v.repo]?.details[String(v.pr.number)] }
+}
+
+/// Changed texts of the sample, by "owner/repo#number".
+final class EditedTexts: @unchecked Sendable {
+    typealias Text = (text: String, version: Int)
+    private let lock = NSLock()
+    private var texts: [String: Text] = [:]
+    var all: [String: Text] { lock.withLock { texts } }
+    subscript(id: String) -> Text? {
+        get { lock.withLock { texts[id] } }
+        set { lock.withLock { texts[id] = newValue } }
+    }
 }
 
 /// Lets at most as many tasks through at once as there are slots.

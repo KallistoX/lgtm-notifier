@@ -44,6 +44,8 @@ public actor Session: PullSource {
     let boardGate = Gate(4)
     /// The new token that is on its way, and for which login. Whoever needs one meanwhile waits for the same.
     private var renewal: (login: Login.ID, token: Task<String, any Error>)?
+    /// A new consent that is just replacing the tokens. Nobody may refresh meanwhile.
+    private var consenting: Task<Void, any Error>?
     /// Valid for one login.
     private var repos = RepoList(), conflicts = ConflictList()
 
@@ -143,7 +145,10 @@ public actor Session: PullSource {
     /// There is only one refresh at a time, because some servers take each refresh token only once. It has a task of its own: If whoever asked for it leaves,
     /// the answer still gets stored.
     func token(_ z: Login, refused: String? = nil) async throws -> String {
-        while let renewal, renewal.login == z.id {
+        while true {
+            // How it ends is up to whoever consented. What is stored afterwards counts.
+            if let consenting { _ = await consenting.result; continue }
+            guard let renewal, renewal.login == z.id else { break }
             let token = try await renewal.token.value
             // The stored one still looked good, so nothing was refreshed.
             if token != refused { return token }
@@ -171,6 +176,46 @@ public actor Session: PullSource {
             catch let e as SignInError { throw e } catch {}
         }
         return try result.get()
+    }
+
+    /// Whether the login may write issues, as Gitea says right now. Another device may have changed that. `nil`: Gitea does not say.
+    func mayEdit() async throws -> Bool? {
+        let configuration = configuration
+        guard let z = try store.read() else { throw SignInError.signInAgain }
+        return try await withGitea { g in
+            let a = SignIn(server: z.server, clientID: z.clientID, configuration: configuration)
+            do { return try await a.verify(Tokens(access: g.token, refresh: "", expiry: .distantFuture)) }
+            // It has only expired.
+            catch SignInError.signInAgain { throw FetchError.http(401) }
+        }
+    }
+
+    /// The same login with other scopes. It keeps its `id`, so merging needs no new consent. Nothing is stored before everything about the new tokens is
+    /// right: the scopes, and that it is the same account.
+    func consentAgain(editing: Bool, page: any ConsentPage) async throws {
+        guard let z = try store.read(), z.tokens != nil else { throw SignInError.signInAgain }
+        let a = SignIn(server: z.server, clientID: z.clientID, scopes: editing ? SignIn.editScopes : SignIn.readScopes, configuration: configuration)
+        let file = try await z.server.setup(configuration: configuration)
+        let overPort = try await a.precheck(fromFile: file.map { OAuthApp(clientID: $0.clientId) } == z.app)
+        let (attempt, code) = try await a.consent(page, overPort: overPort)
+        // From here on the old refresh token may be used up, because some servers only accept the latest one.
+        while true {
+            if let consenting { _ = await consenting.result } else if let renewal { _ = await renewal.token.result } else { break }
+        }
+        // Whoever has signed out in the meantime does not want this either.
+        guard try store.read()?.id == z.id else { throw CancellationError() }
+        // A task of its own, so that it finishes even if whoever asked leaves.
+        let task = Task {
+            defer { consenting = nil }
+            var (tokens, account) = try await a.exchange(code: code, attempt: attempt)
+            guard let account else { throw SignInError.accountUnknown }
+            guard account == z.account else { throw SignInError.otherAccount }
+            if try await a.verify(tokens) == true, !editing { throw SignInError.tooManyScopes }
+            tokens.verified = true
+            try save(tokens, for: z.id)
+        }
+        consenting = task
+        try await task.value
     }
 
     private func replaceLogin(_ z: Login) throws { try store.write(z); repos = RepoList(); conflicts = ConflictList() }

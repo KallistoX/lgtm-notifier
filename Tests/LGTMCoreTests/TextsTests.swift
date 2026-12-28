@@ -15,7 +15,7 @@ private let coreExceptions: Set<String> = [
     // The columns of Renovate's table (GiteaAnswers.swift)
     "Package", "Change", "Update",
     // Scopes and a field name for Gitea
-    "read:repository read:issue openid", "Do",
+    "read:repository read:issue openid", "read:repository write:issue openid", "Do",
 ]
 
 /// Errors the app never shows, because `CaseFile` only talks to tests.

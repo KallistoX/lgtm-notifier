@@ -269,7 +269,7 @@ What it knows is in one file, `/state/state.json`. It opens no port. `lgtm-notif
 
 The notifier is in Rust, in [`notifier/`](notifier/). How a notification leaves it is behind `Channel`: `channel.rs` for LGTM, `ntfy.rs` for ntfy. Everything else does not know which one it is.
 
-The app is in Swift and takes `LGTMCore` from here: reading pull requests, boards and issues, deciding what a pull request is waiting for, and encryption.
+The app is in Swift and takes `LGTMCore` from here: reading pull requests, boards and issues, ticking checkboxes in them, deciding what a pull request is waiting for, and encryption.
 
 `LGTMCore` depends on no other package. On Apple systems it encrypts with CryptoKit. Linux has none, so there `LGTMCrypto` adds [swift-crypto](https://github.com/apple/swift-crypto), and a program calls `useCrypto(LinuxCrypto())` first. An app that only uses `LGTMCore` does not even download it.
 
@@ -279,7 +279,7 @@ The app is in Swift and takes `LGTMCore` from here: reading pull requests, board
 swift test
 ```
 
-`swift test` skips the Gitea probe. The probe starts a real Gitea and goes through signing in, reading and merging. It needs a container. For another version of Gitea, add `--build-arg GITEA=<version>`:
+`swift test` skips the Gitea probe. The probe starts a real Gitea and goes through signing in, reading, ticking checkboxes and merging. It needs a container. For another version of Gitea, add `--build-arg GITEA=<version>`:
 
 ```bash
 podman build --target gitea-probe -t localhost/lgtm-gitea-probe -f Containerfile .

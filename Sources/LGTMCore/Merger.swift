@@ -76,7 +76,7 @@ struct Merger: Sendable {
         a.setValue("application/json", forHTTPHeaderField: "Content-Type")
         a.httpBody = try JSONEncoder().encode(Order(head: v.pr.head.sha, force: force))
         let h: HTTPURLResponse, data: Data
-        do { (h, data) = try await network.fetch(a) } catch let e as URLError where Self.neverArrived.contains(e.code) { throw e }
+        do { (h, data) = try await network.fetch(a) } catch let e as URLError where e.neverArrived { throw e }
         catch { throw MergeError.unclear }
         switch h.statusCode {
         case 200..<300: return .merged
@@ -90,9 +90,6 @@ struct Merger: Sendable {
         default: throw MergeError.unclear
         }
     }
-
-    private static let neverArrived: Set<URLError.Code> = [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet,
-                                                            .secureConnectionFailed, .serverCertificateUntrusted]
 }
 
 extension Session {

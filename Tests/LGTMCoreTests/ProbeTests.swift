@@ -163,6 +163,13 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
             #expect(first == 1 && second == 1 && names == ["dom/a"])
         }
         #expect(keychain.read()?.tokens != nil)
+        // The same while someone consents to editing: That makes the old refresh token useless.
+        if try await g.version().compare("28.1", options: .numeric) != .orderedAscending {
+            async let consent: Void = s.setUpEditing(page: ConsentWindow { try await g.consent($0) })
+            for _ in 0..<5 { #expect(try await s.load().pulls.count == 1) }
+            try await consent
+            #expect(try await s.load().pulls.count == 1 && keychain.read()?.tokens != nil)
+        }
         // This server really is one of them.
         let a = SignIn(server: Server(base: g.base), clientID: OAuthApp.giteaApp.clientID)
         await #expect(throws: SignInError.signInAgain) { try await a.ready(Tokens(access: "", refresh: first.refresh, expiry: .distantPast)) { _ in } }
@@ -238,6 +245,16 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
             #expect(try await g.api("POST", "repos/dom/a/issues/2/labels", #"{"labels":[\#(label)]}"#, token: who.token).0 == 403)
         }
 
+        // Another repository has issues, but nothing on a board.
+        try await perform("POST", "user/repos", #"{"name":"b","auto_init":true,"private":true,"default_branch":"main"}"#)
+        _ = try await make("repos/dom/b/issues", #"{"title":"one"}"#)
+        _ = try await make("repos/dom/b/projects", #"{"title":"Empty"}"#)
+        #expect(try await dom.reposWithBoard(dom.allRepos()) == ["dom/a"])
+        #expect(try await eva.reposWithBoard(eva.allRepos()) == ["dom/a"])
+        try await perform("PATCH", "repos/dom/a/projects/\(old)", #"{"state":"closed"}"#)
+        #expect(try await dom.reposWithBoard(dom.allRepos()).isEmpty)
+        try await perform("PATCH", "repos/dom/a/projects/\(old)", #"{"state":"open"}"#)
+
         // More than fit on one page. Then one gets taken away between the first page and the second.
         var last = 0
         for n in 1...51 {
@@ -298,6 +315,153 @@ private let runner = ProcessInfo.processInfo.environment["LGTM_RUNNER"]
         let gone = RepoParts(name: "company/new", hasBoards: true, hasIssues: true, openIssues: 0, archived: false)
         await #expect(throws: FetchError.http(404)) { try await dom.boards(gone) }
         await #expect(throws: FetchError.http(404)) { try await dom.issues(gone) }
+    }
+
+    /// Ticking checkboxes with the normal sign-in: the consent on the way, everything that Gitea refuses, and the way back to only reading.
+    @Test(.timeLimit(.minutes(2))) func ticking() async throws {
+        let g = try await ThrowawayGitea(program: giteaProgram!)
+        defer { g.stop() }
+        func perform(_ method: String, _ path: String, _ content: String? = nil, asUser: String? = nil) async throws {
+            let (code, d) = try await g.api(method, path, content, asUser: asUser)
+            guard code / 100 == 2 else { throw ThrowawayGitea.Failure(description: "\(method) \(path): \(code) \(String(decoding: d, as: UTF8.self))") }
+        }
+        func json(_ o: [String: Any]) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: o), as: UTF8.self) }
+        func boxes(_ text: String) -> [Checkbox] { Block.parse(text, .init(more: "", image: "")).checkboxes }
+        func same(_ a: String?, _ b: String?) -> Bool { a.map { Array($0.utf8) } == b.map { Array($0.utf8) } }
+        let server = Server(base: g.base), read = try await g.create("LGTM").clientID, merging = try await g.create("LGTM Merging").clientID
+        try g.place(#"{"client_id":"\#(read)","merge_client_id":"\#(merging)"}"#)
+        /// Signs in on one more device, only for reading.
+        func device(_ name: String) async throws -> Device {
+            let d = Device { try await g.signIn(name); return try await g.consent($0) }
+            try await d.session.signIn(server, method: .configured, retry: { false }, page: d.window)
+            return d
+        }
+        // Eva may only read, Mia may write.
+        for (n, right) in [("eva", "read"), ("mia", "write")] {
+            #expect(try await g.createUser(n) == 201)
+            try await perform("PUT", "repos/dom/a/collaborators/\(n)", #"{"permission":"\#(right)"}"#)
+        }
+        // Everything that could get lost on the way: comments, both kinds of line ends, spaces at the end and more than ASCII.
+        let text = "Ä 🧑‍🧑‍🧒 <!-- hidden [ ] -->\r\n\r\n- [ ] <!-- approve=a -->one  \r\n- [ ] two\n- [x] three\n\n"
+        try await perform("POST", "repos/dom/a/issues", json(["title": "two", "body": text]))
+        let dom = try await device("dom"), s = dom.session, before = try #require(dom.login)
+        func issue(_ d: Device, _ n: Int = 2) async throws -> Card { try await d.session.withGitea { try await $0.issue("dom/a", n) } }
+        let first = try await issue(dom)
+        print("PROBE the text arrives as it was sent: \(same(first.text, text))")
+        guard first.canTick else {
+            await #expect(throws: EditError.notSupported) { try await s.tick(boxes(first.text)[0], in: first, of: "dom/a", page: dom.window) }
+            return
+        }
+        guard try await g.version().compare("28.1", options: .numeric) != .orderedAscending else {
+            await #expect(throws: EditError.consent(.otherScopes(.own(read)))) { try await s.tick(boxes(first.text)[0], in: first, of: "dom/a", page: dom.window) }
+            return
+        }
+        // Merging is allowed already, and stays so through everything that follows.
+        try await s.setUpMerging(page: dom.window)
+        #expect(await dom.window.names.count == 2)
+
+        // The first time Gitea asks, for the same entry. Then never again. Only one byte of the text changes.
+        let ticked = try await s.tick(boxes(first.text)[0], in: first, of: "dom/a", page: dom.window)
+        #expect(await dom.window.names == [.own(read), .own(merging), .own(read)])
+        #expect(same(ticked.text, boxes(first.text)[0].toggled(in: first.text)) && ticked.checklist == Checklist(done: 2, total: 3))
+        #expect(try #require(ticked.contentVersion) > first.contentVersion!)
+        #expect(try await issue(dom) == ticked)
+        let back = try await s.tick(boxes(ticked.text)[0], in: ticked, of: "dom/a", page: dom.window)
+        #expect(same(back.text, first.text))
+        #expect(await dom.window.names.count == 3)
+        let after = try #require(dom.login), access = try #require(after.tokens?.access)
+        #expect(after.id == before.id && after.account == before.account && access != before.tokens?.access)
+
+        // This token can do nothing else: no merging, no commits, no rules.
+        #expect(try await g.api("POST", "repos/dom/a/pulls/1/merge", #"{"Do":"merge"}"#, token: access).0 == 403)
+        #expect(try await g.api("POST", "repos/dom/a/contents/new.txt", #"{"content":"eQ==","message":"new","branch":"main"}"#, token: access).0 == 403)
+        #expect(try await g.api("DELETE", "repos/dom/a/branch_protections/main", token: access).0 == 403)
+        #expect(try await g.api("PATCH", "repos/dom/a", #"{"private":false}"#, token: access).0 == 403)
+
+        // An old version: Gitea takes nothing.
+        let (stale, answer) = try await g.api("PATCH", "repos/dom/a/issues/2", json(["body": "lost", "content_version": first.contentVersion!]), token: access)
+        print("PROBE an old content_version: \(stale) \(String(decoding: answer.prefix(200), as: UTF8.self))")
+        #expect((400..<500).contains(stale))
+        #expect(try await issue(dom) == back)
+        // Someone else has changed the text. The app does not even send it.
+        try await perform("PATCH", "repos/dom/a/issues/2", json(["body": text + "- [ ] four"]))
+        await #expect(performing: { try await s.tick(boxes(back.text)[0], in: back, of: "dom/a", page: dom.window) }, throws: {
+            if case .textChanged(let c) = $0 as? EditError { same(c.text, first.text + "- [ ] four") } else { false }
+        })
+        // A title does not count as a change of the text.
+        var card = try await issue(dom)
+        try await perform("PATCH", "repos/dom/a/issues/2", #"{"title":"new"}"#)
+        print("PROBE a new title counts for content_version: \(try await issue(dom).contentVersion != card.contentVersion)")
+        card = try await s.tick(boxes(card.text)[3], in: card, of: "dom/a", page: dom.window)
+        #expect(card.title == "new" && card.checklist == Checklist(done: 2, total: 4))
+        // Also when the issue is closed.
+        try await perform("PATCH", "repos/dom/a/issues/2", #"{"state":"closed"}"#)
+        card = try await s.tick(boxes(card.text)[3], in: card, of: "dom/a", page: dom.window)
+        #expect(card.state == .closed && card.checklist == Checklist(done: 1, total: 4))
+
+        // The text of a pull request, like the checkbox of Renovate. Also where issues are turned off.
+        try await perform("PATCH", "repos/dom/a/pulls/1", json(["body": "x\r\n\r\n---\n\n- [ ] <!-- rebase-check -->Rebase"]))
+        var pull = try #require(try await s.load().pulls.first)
+        for on in [true, false] {
+            try await perform("PATCH", "repos/dom/a", #"{"has_issues":\#(on)}"#)
+            let old = try #require(pull.pr.body), new = try await s.tick(boxes(old)[0], in: pull, page: dom.window)
+            #expect(same(new.pr.body, boxes(old)[0].toggled(in: old)) && new.pr.head.sha == pull.pr.head.sha && new.obstacle == pull.obstacle)
+            pull = new
+        }
+        try await perform("PATCH", "repos/dom/a", #"{"has_issues":true}"#)
+
+        // Whoever may only read gets a clear no, except for what they wrote themselves.
+        let eva = try await device("eva"), mia = try await device("mia")
+        await #expect(throws: EditError.notAllowed) { try await eva.session.tick(boxes(card.text)[0], in: card, of: "dom/a", page: eva.window) }
+        let (no, reason) = try await g.api("PATCH", "repos/dom/a/issues/2", json(["body": "lost", "content_version": card.contentVersion!]), token: try #require(eva.login?.tokens?.access))
+        print("PROBE without the right to write: \(no) \(String(decoding: reason.prefix(200), as: UTF8.self))")
+        #expect(try await issue(dom) == card)
+        try await perform("POST", "repos/dom/a/issues", #"{"title":"three","body":"- [ ] a"}"#, asUser: "eva")
+        let own = try await issue(eva, 3)
+        #expect(try await eva.session.tick(boxes(own.text)[0], in: own, of: "dom/a", page: eva.window).text == "- [x] a")
+        card = try await mia.session.tick(boxes(card.text)[0], in: card, of: "dom/a", page: mia.window)
+        #expect(card.checklist == Checklist(done: 2, total: 4))
+
+        try await perform("PATCH", "repos/dom/a", #"{"archived":true}"#)
+        await #expect(throws: EditError.archived) { try await s.tick(boxes(card.text)[0], in: card, of: "dom/a", page: dom.window) }
+        try await perform("PATCH", "repos/dom/a", #"{"archived":false}"#)
+
+        // One more device signs in just for reading. Gitea keeps one set of scopes for each entry, so that may take it away here, and then it asks again.
+        let pages = await dom.window.names.count, second = try await device("dom")
+        #expect(try await s.load().notLoaded.isEmpty)
+        card = try await s.tick(boxes(card.text)[0], in: card, of: "dom/a", page: dom.window)
+        print("PROBE another device that signs in takes the scope away: \(await dom.window.names.count > pages)")
+        // From now on it counts there as well, without a page.
+        card = try await second.session.tick(boxes(card.text)[0], in: card, of: "dom/a", page: second.window)
+        #expect(await second.window.names.count == 1)
+
+        // Someone else is signed in in the browser. Nothing changes here.
+        let kept = try #require(dom.login?.tokens?.access)
+        let wrong = ConsentWindow { try await g.signIn("mia"); return try await g.consent($0) }
+        await #expect(throws: EditError.consent(.otherAccount)) { try await s.forgetEditing(page: wrong) }
+        #expect(dom.login?.tokens?.access == kept)
+
+        // The way back. After it the login can only read, on every device. Whoever can only read does not see the page.
+        try await s.forgetEditing(page: dom.window)
+        #expect(dom.login?.id == before.id)
+        for d in [dom, second] {
+            #expect(try await d.session.load().notLoaded.isEmpty)
+            #expect(try await g.api("PATCH", "repos/dom/a/issues/2", #"{"title":"lost"}"#, token: try #require(d.login?.tokens?.access)).0 == 403)
+        }
+        #expect(try await g.api("PATCH", "repos/dom/a/issues/2", #"{"title":"lost"}"#, token: kept).0 / 100 == 4)
+        let shown = await dom.window.names.count
+        try await s.forgetEditing(page: dom.window)
+        #expect(await dom.window.names.count == shown)
+        try await s.setUpEditing(page: dom.window)
+        try await s.setUpEditing(page: dom.window)
+        #expect(await dom.window.names.count == shown + 1)
+
+        // Merging still needs no new consent, only the finger.
+        #expect(try await s.mergingAllowed())
+        #expect(try await g.api("POST", "repos/dom/a/statuses/\(pull.pr.head.sha)", #"{"context":"ci","state":"success"}"#).0 == 201)
+        let ready = try await wait(on: nil) { try await s.refresh(pull) }
+        try await patient { try await s.merge(ready, page: dom.window) }
+        #expect(await dom.window.names.count == shown + 1)
     }
 
     /// Own entries without `CUSTOM_SCHEMES` and without `lgtm.json`: A normal user creates them with the redirect to the port, another one types their
@@ -810,6 +974,17 @@ private final class Vault: MergeCredentialStore {
     }
     func write(_ z: MergeCredential, for id: Login.ID) { content.withLock { $0 = (id, z) } }
     func delete() { content.withLock { $0 = nil } }
+}
+
+/// One more iPhone.
+private struct Device {
+    private let keychain = Box(nil)
+    let session: Session, window: ConsentWindow
+    var login: Login? { keychain.read() }
+    init(_ consent: @escaping @Sendable (URL) async throws -> URL) {
+        session = Session(store: keychain, mergeStore: Vault(), pause: .milliseconds(200))
+        window = ConsentWindow(consent)
+    }
 }
 
 /// The consent window including the way over the port. Remembers which pages of Gitea opened.

@@ -5,5 +5,5 @@ public protocol CoreError: Error, Equatable {
 }
 
 public enum ErrorKind: Equatable, Sendable {
-    case fetch(FetchError), signIn(SignInError), merge(MergeError), relay(RelayError), slot(SlotError), pairing(PairingError)
+    case fetch(FetchError), signIn(SignInError), merge(MergeError), edit(EditError), relay(RelayError), slot(SlotError), pairing(PairingError)
 }

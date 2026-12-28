@@ -272,6 +272,49 @@ extension NetworkTests { @Suite struct BoardTests {
         #expect(l.count == 51 && l.first == CardLabel(id: 1, name: "l1", color: "00ff00"))
     }
 
+    // MARK: Which repositories have something on a board
+
+    private static func hit(_ n: Int, repo: Int = 1, _ projects: String) -> String { cardJSON(n, #""projects":\#(projects),"repository":{"id":\#(repo),"name":"b","owner":"a","full_name":"\#(repo == 1 ? "a/b" : "a/r\(repo)")"}"#) }
+    /// As Gitea 28.5.0 puts it into an issue.
+    private static func on(_ id: Int, repo: Int? = 1, type: String = "repository", closed: Bool = false) -> String { #"{"id":\#(id),"title":"x","repo_id":\#(repo ?? 0),"type":"\#(type)","is_closed":\#(closed)}"# }
+    private static func repo(_ name: String, boards: Bool = true, open: Int = 1) -> RepoParts { RepoParts(name: name, hasBoards: boards, hasIssues: true, openIssues: open, archived: false) }
+
+    /// Only an open board of the repository itself. Those of people and organizations do not show up in it.
+    @Test(arguments: [("[\(on(3))]", true), ("[\(on(4, closed: true)),\(on(3))]", true), ("[]", false), ("null", false), ("[\(on(3, closed: true))]", false), ("[\(on(3, repo: 2))]", false),
+                      ("[\(on(3, type: "individual"))]", false), ("[\(on(3, repo: nil, type: "organization"))]", false), ("[{}]", false), ("[null]", false)])
+    func whatCountsAsOnABoard(_ projects: String, _ wanted: Bool) async throws {
+        installBoards(["issues/search": .list([Self.hit(5, projects)])])
+        #expect(try await gitea().reposWithBoard([Self.repo("a/b")]) == (wanted ? ["a/b"] : []))
+    }
+    /// Before 28.0 the field is missing.
+    @Test func withoutTheField() async throws {
+        installBoards(["issues/search": .list([cardJSON(5, #""repository":{"id":1,"full_name":"a/b"}"#)])])
+        #expect(try await gitea().reposWithBoard([Self.repo("a/b")]).isEmpty)
+    }
+
+    /// One search for each owner, page by page. Without an owner, Gitea would go through all public repositories on the server.
+    @Test func oneSearchForEachOwner() async throws {
+        installBoards(["issues/search": .list((1...50).map { Self.hit($0, "[]") } + [Self.hit(51, "[\(Self.on(3))]"), Self.hit(52, repo: 9, "[\(Self.on(8, repo: 9))]")])])
+        let repos = [Self.repo("a/b"), Self.repo("c/d"), Self.repo("a/x"), Self.repo("e/off", boards: false), Self.repo("f/empty", open: 0)]
+        // a/r9 is not among those the app asks about.
+        #expect(try await gitea().reposWithBoard(repos) == ["a/b"])
+        #expect(FakeServer.requests.map { "\(query($0)["owner"] ?? "") \(query($0)["page"] ?? "")" } == ["a 1", "a 2", "c 1", "c 2"])
+        #expect(FakeServer.requests.allSatisfy { query($0)["type"] == "issues" && query($0)["state"] == "open" && query($0)["limit"] == "50" })
+    }
+    @Test func nothingToAskFor() async throws {
+        installBoards([:])
+        #expect(try await gitea().reposWithBoard([]).isEmpty)
+        #expect(try await gitea().reposWithBoard([Self.repo("a/b", boards: false), Self.repo("a/c", open: 0)]).isEmpty && FakeServer.requests.isEmpty)
+    }
+    /// Otherwise a mark would be missing, and nobody would know.
+    @Test func failsAsAWhole() async throws {
+        installBoards(["issues/search": .status(500)])
+        await #expect(throws: FetchError.http(500)) { try await gitea().reposWithBoard([Self.repo("a/b")]) }
+        // Only an owner who is gone by now does not count.
+        installBoards(["issues/search": .status(400)])
+        #expect(try await gitea().reposWithBoard([Self.repo("a/b")]).isEmpty)
+    }
+
     // MARK: Through the login
 
     private final class Key: LoginStore, @unchecked Sendable {
@@ -285,7 +328,8 @@ extension NetworkTests { @Suite struct BoardTests {
 
     @Test func everythingThroughTheLogin() async throws {
         installBoards(["search": .list([repoJSON()]), "a/b": .one(repoJSON()), "a/b/projects": .list([boardJSON(3)]), "a/b/projects/3/columns": .list([columnJSON(9, "Doing")]),
-                 place: .list((1...51).map { cardJSON($0) }), "a/b/issues": .list([cardJSON(1)]), "a/b/labels": .list([#"{"id":1,"name":"l"}"#])])
+                 place: .list((1...51).map { cardJSON($0) }), "a/b/issues": .list([cardJSON(1)]), "a/b/labels": .list([#"{"id":1,"name":"l"}"#]),
+                 "issues/search": .list([Self.hit(5, "[\(Self.on(3))]")])])
         let s: any BoardSource = session()
         let r = try #require(try await s.allRepos().first)
         #expect(try await s.repo("a/b") == r)
@@ -293,6 +337,7 @@ extension NetworkTests { @Suite struct BoardTests {
         #expect(try await s.moreCards(c, after: l).cards.count == 51)
         #expect(try await s.issues(r)?.count == 1)
         #expect(try await s.labels("a/b") == [CardLabel(id: 1, name: "l", color: nil)])
+        #expect(try await s.reposWithBoard([Self.repo("a/b")]) == ["a/b"])
         #expect(FakeServer.requests.allSatisfy { $0.httpMethod == "GET" && $0.url?.host() == "git.test" })
     }
 

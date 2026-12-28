@@ -253,7 +253,7 @@
           "id": 4021,
           "number": 21,
           "title": "feat: show the phase of the moon",
-          "body": "",
+          "body": "Spring tides are easier to spot when the moon is on the dial.\n",
           "state": "open",
           "html_url": "https://git.example/example/tide-clock/pulls/21",
           "labels": [
@@ -276,7 +276,7 @@
           "id": 4024,
           "number": 24,
           "title": "fix: backlight stays on",
-          "body": "",
+          "body": "For the clocks that still run the old version.\n",
           "state": "open",
           "html_url": "https://git.example/example/tide-clock/pulls/24",
           "labels": [],
@@ -540,7 +540,7 @@
           "id": 2007,
           "number": 7,
           "title": "feat: show rainfall for the last 24 hours",
-          "body": "",
+          "body": "So far the station only shows the rain of the **last hour**. In the evening, though, you want to know whether the plants still need water.\n\n### What changes\n- `rain()` now takes the number of hours\n- The display shows both values: `0.3 mm, today 4.2 mm`\n\n### Tested\n- [x] Test for the 24-hour limit\n- [x] Ran on the balcony for a night\n- [ ] Behavior in snow\n\n> The tipping bucket only measures snow once it melts. That was already the case before.\n\n![Display at the window](https://git.example/example/weather-station/attachments/display.png)\n",
           "state": "open",
           "html_url": "https://git.example/example/weather-station/pulls/7",
           "labels": [
@@ -563,7 +563,7 @@
           "id": 2011,
           "number": 11,
           "title": "fix: convert air pressure to sea level",
-          "body": "",
+          "body": "The station stands at 210 m. Without the conversion, every day looked like a storm.\n",
           "state": "closed",
           "html_url": "https://git.example/example/weather-station/pulls/11",
           "labels": [

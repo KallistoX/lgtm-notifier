@@ -19,6 +19,8 @@ public protocol BoardSource: Sendable {
     func issues(_ r: RepoParts) async throws -> [Card]?
     /// Only those of the repository, not those of its organization.
     func labels(_ repo: String) async throws -> [CardLabel]
+    /// Those with an open issue on an open board of their own, by name. Boards of people and organizations do not count, and neither do pull requests.
+    func reposWithBoard(_ repos: [RepoParts]) async throws -> Set<String>
 }
 
 public extension BoardSource {
@@ -44,11 +46,13 @@ struct IssueAnswer: Decodable, Identifiable, Sendable {
     struct User: Decodable, Sendable { let login: String? }
     struct PullPart: Decodable, Sendable { let merged: Bool? }
     let id: Int, number: Int, title: String
-    let body: String?, state: String?, htmlUrl: String?
+    var body: String?
+    let state: String?, htmlUrl: String?
     let labels: [LabelAnswer]?
     let user: User?
     let createdAt: Date?
     let pullRequest: PullPart?
+    var contentVersion: Int?
 }
 
 extension RepoParts {
@@ -73,7 +77,7 @@ extension Card {
     init(_ a: IssueAnswer) {
         let text = a.body ?? ""
         self.init(id: a.id, number: a.number, title: a.title, text: text, labels: (a.labels ?? []).map(CardLabel.init), isPull: a.pullRequest != nil,
-                  state: a.pullRequest?.merged == true ? .merged : a.state == "closed" ? .closed : .open, checklist: Checklist(text),
+                  state: a.pullRequest?.merged == true ? .merged : a.state == "closed" ? .closed : .open, checklist: Checklist(text), contentVersion: a.contentVersion,
                   url: a.htmlUrl.flatMap { $0.isEmpty ? nil : URL(string: $0) }, author: a.user?.login, createdAt: a.createdAt)
     }
 }
@@ -135,6 +139,27 @@ extension Gitea: BoardSource {
         try await all("\(repo)/labels") { (a: [LabelAnswer]?) in a }.map(CardLabel.init)
     }
 
+    /// One search for each owner, because without one Gitea goes through all public repositories on the server. That still takes far fewer requests than asking
+    /// for the boards of every repository and for the cards of every column.
+    func reposWithBoard(_ repos: [RepoParts]) async throws -> Set<String> {
+        struct Hit: Decodable, Identifiable, Sendable {
+            struct OnBoard: Decodable, Sendable { let repoId: Int?, type: String?, isClosed: Bool? }
+            struct Repo: Decodable, Sendable { let id: Int, fullName: String }
+            let id: Int, projects: [OnBoard?]?, repository: Repo
+            var onBoard: Bool { projects?.contains { $0?.type == "repository" && $0?.isClosed == false && $0?.repoId == repository.id } == true }
+        }
+        let asked = Set(repos.filter { $0.hasBoards && $0.openIssues > 0 }.map(\.name))
+        var found = Set<String>()
+        for owner in Set(asked.map { String($0.prefix { $0 != "/" }) }).sorted() where !owner.isEmpty {
+            do {
+                let hits = try await all("issues/search", [.init(name: "type", value: "issues"), .init(name: "state", value: "open"), .init(name: "owner", value: owner)]) { (a: [Hit]?) in a }
+                found.formUnion(hits.filter(\.onBoard).map(\.repository.fullName))
+            // The owner is gone by now.
+            } catch FetchError.http(400) {}
+        }
+        return found.intersection(asked)
+    }
+
     /// `nil`: This part of the repository is turned off, the user may not see it, or this Gitea does not know it. It says 403 or 404 for all of that.
     private func ifThere<T: Sendable>(_ repo: String, _ load: () async throws -> T) async throws -> T? {
         do { return try await load() } catch FetchError.http(403) {
@@ -162,6 +187,7 @@ extension Session: BoardSource {
     public func moreCards(_ c: BoardColumn, after l: CardList) async throws -> CardList { try await reading { try await $0.moreCards(c, after: l) } }
     public func issues(_ r: RepoParts) async throws -> [Card]? { try await reading { try await $0.issues(r) } }
     public func labels(_ repo: String) async throws -> [CardLabel] { try await reading { try await $0.labels(repo) } }
+    public func reposWithBoard(_ repos: [RepoParts]) async throws -> Set<String> { try await reading { try await $0.reposWithBoard(repos) } }
 }
 
 // MARK: Sample
@@ -171,7 +197,7 @@ extension SampleSource: BoardSource {
     private struct BoardContents: Decodable {
         struct Column: Decodable { let id: Int, title: String, color: String?, cards: [Int] }
         struct OneBoard: Decodable { let id: Int, title: String, numOpenIssues: Int, numClosedIssues: Int, columns: [Column] }
-        struct Repo: Decodable { let about: RepoAnswer, boards: [OneBoard], issues: [IssueAnswer], labels: [LabelAnswer] }
+        struct Repo: Decodable { let about: RepoAnswer, boards: [OneBoard]; var issues: [IssueAnswer]; let labels: [LabelAnswer] }
         let repos: [String: Repo]
     }
     static var boardFile: URL { Bundle.module.url(forResource: "sample-boards", withExtension: "json")! }
@@ -179,7 +205,12 @@ extension SampleSource: BoardSource {
         try giteaDecoder().decode(BoardContents.self, from: Data(contentsOf: Self.boardFile)).repos
     }
     private func contents(_ repo: String) throws -> BoardContents.Repo {
-        guard let r = try contents()[repo] else { throw FetchError.notInSample }
+        guard var r = try contents()[repo] else { throw FetchError.notInSample }
+        for i in r.issues.indices {
+            let t = edited["\(repo)#\(r.issues[i].number)"]
+            if let t { r.issues[i].body = t.text }
+            r.issues[i].contentVersion = t?.version ?? 0
+        }
         return r
     }
     private func columns(_ repo: String, _ board: Board.ID) throws -> [BoardContents.Column] {
@@ -206,4 +237,38 @@ extension SampleSource: BoardSource {
         r.hasIssues ? try contents(r.name).issues.map(Card.init).filter { !$0.isPull && $0.state == .open } : nil
     }
     public func labels(_ repo: String) async throws -> [CardLabel] { try contents(repo).labels.map(CardLabel.init) }
+    public func reposWithBoard(_ repos: [RepoParts]) async throws -> Set<String> {
+        Set(try repos.map(\.name).filter { name in
+            let r = try contents(name), onBoard = Set(r.boards.flatMap(\.columns).flatMap(\.cards))
+            return r.issues.map(Card.init).contains { onBoard.contains($0.number) && !$0.isPull && $0.state == .open }
+        })
+    }
+}
+
+/// Without a login there is nothing to consent to.
+extension SampleSource: BoardEditor {
+    public func tick(_ box: Checkbox, in c: Card, of repo: String, page _: any ConsentPage) async throws -> Card {
+        func now() throws -> Card {
+            guard let i = try contents(repo).issues.first(where: { $0.number == c.number }) else { throw FetchError.notInSample }
+            return Card(i)
+        }
+        try tick(box, "\(repo)#\(c.number)", shown: c.text, now: now())
+        return try now()
+    }
+    public func tick(_ box: Checkbox, in v: Pull, page _: any ConsentPage) async throws -> Pull {
+        func now() throws -> Pull {
+            guard let v = try overview().pulls.first(where: { $0.id == v.id }) else { throw FetchError.notInSample }
+            return v
+        }
+        let p = try now().pr
+        try tick(box, v.id, shown: v.pr.body ?? "", now: Card(id: p.number, number: p.number, title: p.title, text: p.body ?? "", labels: [], isPull: true, state: .open,
+                                                              checklist: Checklist(p.body ?? ""), contentVersion: 0, url: p.htmlUrl, author: p.user.login, createdAt: p.createdAt))
+        return try now()
+    }
+    private func tick(_ box: Checkbox, _ id: String, shown: String, now: Card) throws {
+        guard now.text.utf8.elementsEqual(shown.utf8), let text = box.toggled(in: shown) else { throw EditError.textChanged(now) }
+        edited[id] = (text, (edited[id]?.version ?? 0) + 1)
+    }
+    public func setUpEditing(page _: any ConsentPage) async throws {}
+    public func forgetEditing(page _: any ConsentPage) async throws {}
 }

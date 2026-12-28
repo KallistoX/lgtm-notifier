@@ -17,8 +17,8 @@ public enum SignInError: CoreError {
     case otherScopes(OAuthApp)
     /// The app could not keep the port for the redirect open.
     case portUnavailable
-    /// Gitea did not say who signed in.
-    case accountUnknown
+    /// Gitea did not say who signed in. `otherAccount`: Someone else consented than the one who is signed in here.
+    case accountUnknown, otherAccount
     public var kind: ErrorKind { .signIn(self) }
 
     /// What helps when signing in again. On the start screen one can switch to one's own client IDs or type different ones.
@@ -28,7 +28,7 @@ public enum SignInError: CoreError {
         case .appMissing, .notYourOwn, .noLongerConfigured: .onlyStart
         // Someone may have corrected the entry by now, and signing in once more often fixes missing scopes.
         case .confidential, .redirectMissing, .tooManyScopes, .missingScopes, .otherScopes: .alsoStart
-        case .canceled, .wrongRedirect, .signInAgain, .invalidAddress, .fileBroken, .oauthOff, .portUnavailable, .accountUnknown: .signInAgain
+        case .canceled, .wrongRedirect, .signInAgain, .invalidAddress, .fileBroken, .oauthOff, .portUnavailable, .accountUnknown, .otherAccount: .signInAgain
         }
     }
 }
@@ -52,6 +52,8 @@ public struct Tokens: Codable, Sendable, CustomStringConvertible, CustomDebugStr
 public struct SignIn: Sendable {
     /// An unknown word in here means full access in Gitea. `verify` catches that.
     static let readScopes = "read:repository read:issue openid"
+    /// The same entry, also to edit issues and boards. In Gitea that includes the text of pull requests, but never merging.
+    static let editScopes = "read:repository write:issue openid"
     /// Makes Gitea name the account. It is not a scope and never shows up in a refusal.
     private static let accountOnly = "openid"
     private static let readIssues = "read:issue", writeIssues = "write:issue"
@@ -92,8 +94,13 @@ public struct SignIn: Sendable {
 
     /// From the "Authorize" page to new tokens. The scope check follows in `ready`. `overPort` comes from `precheck`.
     func complete(_ page: any ConsentPage, overPort: Bool) async throws -> (Tokens, account: Int?) {
+        let (attempt, code) = try await consent(page, overPort: overPort)
+        return try await exchange(code: code, attempt: attempt)
+    }
+    /// Only the page. Nothing has changed for the tokens yet.
+    func consent(_ page: any ConsentPage, overPort: Bool) async throws -> (Attempt, code: String) {
         let (attempt, url) = try await page.show(app, overPort: overPort) { begin(port: $0) }
-        return try await exchange(code: try code(from: url, attempt: attempt), attempt: attempt)
+        return (attempt, try code(from: url, attempt: attempt))
     }
 
     /// The code from the address with which the sign-in window returns.
@@ -179,19 +186,24 @@ public struct SignIn: Sendable {
     /// Asks for something LGTM has no scope for. Only a clear no is good, and the scopes it lists have to be exactly the requested ones: Another program
     /// that uses the same entry can change them. For reading, `write:issue` is as good as `read:issue`: Gitea has one set of scopes for each entry, so what
     /// someone allows on one device counts on all of them.
-    func verify(_ t: Tokens) async throws {
+    ///
+    /// The answer: whether the token may write issues. `nil`: Gitea does not say.
+    @discardableResult func verify(_ t: Tokens) async throws -> Bool? {
         var a = URLRequest(url: server.base.appending(path: "api/v1/notifications/new"))
         a.setValue("token \(t.access)", forHTTPHeaderField: "Authorization")
         let (h, data) = try await network.fetch(a), code = h.statusCode
         switch code {
         case 403:
-            guard var has = ScopeRefusal(data)?.scopes else { return }
+            guard var has = ScopeRefusal(data)?.scopes else { return nil }
             let wanted = Set(scopes.split(separator: " ").map(String.init)).subtracting([Self.accountOnly])
-            if wanted.contains(Self.readIssues), has.remove(Self.writeIssues) != nil { has.insert(Self.readIssues) }
-            // Whoever may write may also read.
+            let writes = has.contains(Self.writeIssues)
+            // Whoever may write may also read, so both together are nothing special.
+            if writes { has.remove(Self.readIssues) }
+            if writes, wanted.contains(Self.readIssues) { has.remove(Self.writeIssues); has.insert(Self.readIssues) }
             let atMost = wanted.union(wanted.map { $0.replacingOccurrences(of: "write:", with: "read:") } + [ScopeRefusal.publicOnly])
             guard has.isSubset(of: atMost) else { throw SignInError.tooManyScopes }
             guard has == wanted else { throw SignInError.missingScopes }
+            return writes
         case 200..<300: throw SignInError.tooManyScopes
         case 401: throw SignInError.signInAgain
         default: throw FetchError.http(code)
