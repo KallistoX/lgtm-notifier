@@ -96,6 +96,35 @@
        {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "failure", "description": null}]}], "expect": {"due": ["red a/b#1"]}},
        {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "success", "description": null}]}], "expect": {"due": ["ready a/b#1"]}},
        {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "success", "description": null}]}], "expect": {}}
+     ]},
+    {"name": "not ready while it is outdated, and once after the update",
+     "rules": [{"rule_name": "main", "block_on_outdated_branch": true}],
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "running", "change": {"head": {"sha": "s2", "ref": "topic"}, "base": {"ref": "main", "sha": "m2"}, "merge_base": "m2"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}, "base": {"ref": "main", "sha": "m2"}, "merge_base": "m2"}}], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}, "base": {"ref": "main", "sha": "m2"}, "merge_base": "m2"}}], "expect": {}}
+     ]},
+    {"name": "it was ready, another one was merged first, and it is ready again after the update",
+     "rules": [{"rule_name": "main", "block_on_outdated_branch": true}],
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"base": {"ref": "main", "sha": "m1"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m1"}, "merge_base": "m1"}}], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}, "base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}, "base": {"ref": "main", "sha": "m2"}, "merge_base": "m2"}}], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"@": "green", "change": {"head": {"sha": "s2", "ref": "topic"}, "base": {"ref": "main", "sha": "m2"}, "merge_base": "m2"}}], "expect": {}}
+     ]},
+    {"name": "outdated and waiting for the delay",
+     "rules": [{"rule_name": "main", "block_on_outdated_branch": true}],
+     "settings": {"reasons": {"ready": {"isOn": true, "delay": 5}}},
+     "looks": [
+       {"pulls": [{"@": "running", "change": {"base": {"ref": "main", "sha": "m1"}, "merge_base": "m1"}}], "expect": {}},
+       {"pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m1"}, "merge_base": "m1"}}], "expect": {"lookAgain": 300}},
+       {"pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}},
+       {"after": 300, "pulls": [{"@": "green", "change": {"base": {"ref": "main", "sha": "m2"}, "merge_base": "m1"}}], "expect": {}}
      ]}
   ]
 }

@@ -60,10 +60,17 @@ pub struct PullRequest {
     pub user: User,
     pub head: Head,
     pub base: Base,
+    /// The latest commit that both branches have.
+    pub merge_base: Option<String>,
 }
 impl PullRequest {
     pub fn is_open(&self) -> bool {
         self.merged != Some(true) && self.state.as_deref() != Some("closed")
+    }
+    /// The target branch has commits that are missing here. If Gitea does not say it, they are not.
+    pub fn is_behind(&self) -> bool {
+        let known = |c: Option<&String>| c.is_some_and(|c| !c.is_empty());
+        known(self.merge_base.as_ref()) && known(self.base.sha.as_ref()) && self.merge_base != self.base.sha
     }
     /// Also `false` while Gitea is still checking.
     pub fn may_conflict(&self) -> bool {
@@ -224,6 +231,8 @@ pub struct BranchProtection {
     pub required_approvals: Option<i64>,
     pub ignore_stale_approvals: Option<bool>,
     pub block_on_rejected_reviews: Option<bool>,
+    /// A pull request has to have every commit of the target branch.
+    pub block_on_outdated_branch: Option<bool>,
     /// Only those on a list may merge. Only `Branch` says whether the user is one of them.
     pub enable_merge_whitelist: Option<bool>,
     /// Gitea says this and the next one only about a `Branch`. The sample data of the app has them here.

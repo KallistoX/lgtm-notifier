@@ -69,6 +69,10 @@ impl Pull {
     fn not_mergeable(&self) -> bool {
         self.pr.merged != Some(true) && (self.pr.draft == Some(true) || self.pr.mergeable == Some(false))
     }
+    /// The rule demands every commit of the target branch, and some are missing. Someone has to update the pull request, and then its checks start again.
+    pub fn is_outdated(&self) -> bool {
+        self.pr.is_open() && self.protection.as_ref().is_some_and(|p| p.block_on_outdated_branch == Some(true)) && self.pr.is_behind()
+    }
     /// If the rule demands checks without naming them, Gitea refuses a pull request that has none at all.
     fn required_pending(&self) -> bool {
         self.missing_required || self.protection.as_ref().is_some_and(BranchProtection::requires_checks) && self.checks.is_empty()
@@ -79,7 +83,7 @@ impl Pull {
     }
     /// Something is in the way that neither time nor a label takes away.
     fn needs_someone(&self) -> bool {
-        self.not_mergeable() || self.has(CheckState::Red) || self.protection_unknown() || self.changes_requested
+        self.not_mergeable() || self.has(CheckState::Red) || self.protection_unknown() || self.changes_requested || self.is_outdated()
     }
 
     /// The button in the app. `None`: Gitea would refuse to merge it. Only required checks count, another one may be red or still running.
@@ -87,7 +91,7 @@ impl Pull {
         let p = self.protection.as_ref()?;
         let holds = |c: &Check| matches!(c.state(), CheckState::Red | CheckState::Open) && self.is_required(c);
         let waits = self.checks.iter().any(holds) || self.required_pending() || self.missing_approvals > 0 || p.user_can_merge == Some(false);
-        if !self.pr.is_open() || self.not_mergeable() || self.changes_requested || waits {
+        if !self.pr.is_open() || self.not_mergeable() || self.changes_requested || self.is_outdated() || waits {
             return None;
         }
         if !self.changes_protected {

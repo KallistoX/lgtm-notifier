@@ -42,6 +42,9 @@ struct Pull {
     has_conflict: bool,
     /// What the list said before the last change. Gitea checks for conflicts only afterwards, so one list may still say the old one.
     had_conflict: bool,
+    /// The commit of the target branch it has, and what the list said before the last change. Gitea finds this out in the same way.
+    merge_base: usize,
+    had_merge_base: usize,
     /// From this look on it shows the new result.
     checked_at: usize,
     updated: f64,
@@ -54,6 +57,7 @@ struct Pull {
 struct Rule {
     needs_more: bool,
     approvals: i64,
+    up_to_date: bool,
 }
 struct Repo {
     name: &'static str,
@@ -79,13 +83,15 @@ struct World {
 }
 
 const BRANCHES: [&str; 2] = ["main", "release/1"];
+/// A commit that is no longer the latest one of any branch.
+const OLDER: usize = 0;
 const REPOS: [&str; 5] = ["a/one", "a/two", "b/three", "b/four", "c/five"];
 
 impl World {
     fn repo(&mut self, d: &mut Dice) {
         let Some(name) = REPOS.get(self.repos.len()) else { return };
         let branches = BRANCHES.map(|b| (b, self.commit())).into();
-        let (rule, may_merge) = (Rule { needs_more: d.one_in(4), approvals: d.below(2) as i64 }, !d.one_in(4));
+        let (rule, may_merge) = (Rule { needs_more: d.one_in(4), approvals: d.below(2) as i64, up_to_date: d.one_in(2) }, !d.one_in(4));
         self.repos.push(Repo { name, may_merge, pulls: vec![], branches, rule, rule_changed: self.now, changed: self.now });
     }
     fn commit(&mut self) -> usize {
@@ -95,20 +101,21 @@ impl World {
     fn open(&mut self, d: &mut Dice) {
         let head = self.commit();
         self.checks.insert(head, [["pending", "success", "failure"][d.below(3)], ["success", "success", "pending", "failure"][d.below(4)]]);
-        let (now, has_conflict) = (self.now, d.one_in(4));
+        let (now, has_conflict, i, base) = (self.now, d.one_in(4), d.below(self.repos.len()), BRANCHES[usize::from(d.one_in(4))]);
         let p = Pull {
             head,
-            base: BRANCHES[usize::from(d.one_in(4))],
+            base,
+            merge_base: self.repos[i].common(base, d),
+            had_merge_base: OLDER,
             has_conflict,
             had_conflict: d.one_in(2),
-            checked_at: self.look + d.below(2),
+            checked_at: self.look + d.below(3),
             updated: now,
             is_open: true,
             is_draft: d.one_in(6),
             concerns: d.one_in(3),
             is_approved: d.one_in(2),
         };
-        let i = d.below(self.repos.len());
         self.repos[i].pulls.push(p);
     }
 
@@ -121,7 +128,7 @@ impl World {
             2 if d.one_in(4) => return self.repo(d),
             3 if d.one_in(3) => {
                 let r = &mut self.repos[r];
-                r.rule = Rule { needs_more: d.one_in(3), approvals: d.below(2) as i64 };
+                r.rule = Rule { needs_more: d.one_in(3), approvals: d.below(2) as i64, up_to_date: d.one_in(2) };
                 r.rule_changed = now;
                 return;
             }
@@ -138,21 +145,26 @@ impl World {
             _ => {}
         }
         let head = self.commit();
-        let Repo { pulls, .. } = &mut self.repos[r];
-        let n = d.below(pulls.len().max(1));
-        let Some(p) = pulls.get_mut(n) else { return };
+        let repo = &mut self.repos[r];
+        let n = d.below(repo.pulls.len().max(1));
+        let common = BRANCHES.map(|b| repo.common(b, d));
+        let Some(p) = repo.pulls.get_mut(n) else { return };
         match what {
             7 | 8 => {
                 self.checks.insert(head, ["pending"; 2]);
                 p.head = head;
                 p.checked(d, look);
+                // Mostly someone updates it.
+                p.merge_base = if d.one_in(3) { p.merge_base } else { common[usize::from(p.base != BRANCHES[0])] };
                 p.updated = now;
             }
             9 => (p.is_open, p.updated) = (!p.is_open, now),
             10 => (p.is_draft, p.updated) = (!p.is_draft, now),
             11 => {
-                p.base = BRANCHES[d.below(2)];
+                let b = d.below(2);
+                p.base = BRANCHES[b];
                 p.checked(d, look);
+                p.merge_base = common[b];
                 p.updated = now;
             }
             // None of these counts as a change here.
@@ -166,18 +178,23 @@ impl World {
 }
 impl Pull {
     fn checked(&mut self, d: &mut Dice, look: usize) {
-        self.had_conflict = self.shows_conflict(look);
+        (self.had_conflict, self.had_merge_base) = self.shows(look);
         self.has_conflict = d.one_in(3);
-        self.checked_at = look + d.below(2);
+        // The next look is the first one after the change.
+        self.checked_at = look + d.below(3);
     }
-    fn shows_conflict(&self, look: usize) -> bool {
-        if look < self.checked_at { self.had_conflict } else { self.has_conflict }
+    fn shows(&self, look: usize) -> (bool, usize) {
+        if look < self.checked_at { (self.had_conflict, self.had_merge_base) } else { (self.has_conflict, self.merge_base) }
     }
 }
 impl Repo {
+    /// The latest commit of the target branch, or an older one.
+    fn common(&self, branch: &str, d: &mut Dice) -> usize {
+        if d.one_in(3) { OLDER } else { self.branches[branch] }
+    }
     fn json(&self, i: usize, look: usize) -> Value {
-        let p = &self.pulls[i];
-        json!({"number": i + 1, "title": "t", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "mergeable": !p.shows_conflict(look),
+        let (p, (conflict, merge_base)) = (&self.pulls[i], self.pulls[i].shows(look));
+        json!({"number": i + 1, "title": "t", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:00:00Z", "mergeable": !conflict, "merge_base": format!("c{merge_base}"),
             "draft": p.is_draft, "state": if p.is_open { "open" } else { "closed" }, "user": {"login": "x"}, "html_url": "https://git.test/x",
             "head": {"sha": format!("c{}", p.head), "ref": "topic"}, "base": {"ref": p.base, "sha": format!("c{}", self.branches[p.base])}})
     }
@@ -227,7 +244,10 @@ impl Source for World {
                 }
                 ["branch_protections"] => {
                     let checks = if r.rule.needs_more { json!(["ci", "more"]) } else { json!(["ci"]) };
-                    (json!([{"rule_name": "**", "enable_status_check": true, "status_check_contexts": checks, "required_approvals": r.rule.approvals}]), None)
+                    (
+                        json!([{"rule_name": "**", "enable_status_check": true, "status_check_contexts": checks, "required_approvals": r.rule.approvals, "block_on_outdated_branch": r.rule.up_to_date}]),
+                        None,
+                    )
                 }
                 ["branches", ..] => {
                     let name = path.split_once("/branches/").unwrap().1;
@@ -250,8 +270,8 @@ fn seen(o: &Overview) -> Seen {
         .collect()
 }
 
-/// How many requests both ways made.
-fn run(seed: u64) -> (usize, usize) {
+/// How many requests both ways made, and how often a pull request was outdated.
+fn run(seed: u64) -> [usize; 3] {
     let mut d = Dice(seed);
     let mut w = World { repos: vec![], checks: BTreeMap::new(), commits: 0, now: 1000.5, look: 0, offset: d.below(7200) as f64 - 3600.0, requests: AtomicUsize::new(0) };
     for _ in 0..1 + d.below(3) {
@@ -261,8 +281,8 @@ fn run(seed: u64) -> (usize, usize) {
         w.open(&mut d);
     }
     let (mut choice, kept) = (Choice::default(), Kept::default());
-    let (mut sparing, mut full, mut compared) = (0, 0, 0);
-    for look in 0..60 {
+    let (mut sparing, mut full, mut compared, mut outdated) = (0, 0, 0, 0);
+    for look in 1..=60 {
         if d.one_in(20) {
             let level = [RepoLevel::All, RepoLevel::Mine, RepoLevel::Hidden][d.below(3)];
             choice.repo_levels.insert(REPOS[d.below(REPOS.len())].into(), level);
@@ -286,6 +306,7 @@ fn run(seed: u64) -> (usize, usize) {
         let ((a, n), (b, m)) = (ask(&kept), ask(&Kept::default()));
         sparing += n;
         full += m;
+        outdated += b.pulls.iter().filter(|p| p.is_outdated()).count();
 
         let context = || format!("seed {seed}, look {look}");
         // It may hear of a new repository only after ten minutes, and of a new rule as well.
@@ -308,7 +329,7 @@ fn run(seed: u64) -> (usize, usize) {
     }
     // Most looks have to be compared in full.
     assert!(compared > 0, "seed {seed}");
-    (sparing, full)
+    [sparing, full, outdated]
 }
 
 #[test]
@@ -318,20 +339,21 @@ fn arrives_at_the_same_as_loading_everything() {
         return;
     }
     let runs = env::var("SPARING_RUNS").map_or(100, |n| n.parse().unwrap());
-    let (sparing, full) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let all = [const { AtomicUsize::new(0) }; 3];
     thread::scope(|s| {
         for t in 0..4 {
-            let (sparing, full) = (&sparing, &full);
+            let all = &all;
             s.spawn(move || {
                 for seed in (t..runs).step_by(4) {
-                    let (a, b) = run(seed);
-                    sparing.fetch_add(a, Ordering::Relaxed);
-                    full.fetch_add(b, Ordering::Relaxed);
+                    for (sum, n) in all.iter().zip(run(seed)) {
+                        sum.fetch_add(n, Ordering::Relaxed);
+                    }
                 }
             });
         }
     });
-    let (sparing, full) = (sparing.into_inner(), full.into_inner());
-    println!("{sparing} requests instead of {full}");
+    let [sparing, full, outdated] = all.map(AtomicUsize::into_inner);
+    println!("{sparing} requests instead of {full}, {outdated} times outdated");
+    assert!(outdated > runs as usize, "hardly any pull request is outdated");
     assert!(sparing * 10 < full * 9, "{sparing} of {full}: it does not spare anything");
 }

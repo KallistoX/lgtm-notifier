@@ -110,7 +110,7 @@ impl Comparison<'_> {
             .pulls
             .iter()
             .map(|p| {
-                let (labels, button): (Vec<&str>, (Option<Step>, bool)) = (p.pr.labels().collect(), (p.step(), p.is_ready()));
+                let (labels, button): (Vec<&str>, (Option<Step>, bool, bool)) = (p.pr.labels().collect(), (p.step(), p.is_ready(), p.is_outdated()));
                 format!("{} {} {labels:?} {} {} {:?} {:?} {button:?} {}", p.id(), p.pr.title, p.pr.head.sha, p.pr.base.branch, p.pr.draft, p.pr.mergeable, p.is_red())
             })
             .collect();
@@ -170,6 +170,22 @@ fn loading_what_changed_finds_everything() {
     let label = g.perform("POST", &format!("{repo}/labels"), json!({"name": "later", "color": "#00aabb"}))["id"].clone();
     c.after("label", |g| drop(g.perform("POST", &format!("{repo}/issues/1/labels"), json!({"labels": [label]}))));
     c.after("label removed", |g| drop(g.perform("DELETE", &format!("{repo}/issues/1/labels/{label}"), Value::Null)));
+    g.perform("PATCH", &format!("{repo}/branch_protections/main"), json!({"block_on_outdated_branch": true, "enable_push": true}));
+    // Only whoever administers the repository may read this rule.
+    let role = |permission: &str| drop(g.perform("PUT", &format!("{repo}/collaborators/leo"), json!({"permission": permission})));
+    role("admin");
+    let is_ready = || c.look(&c.kept)[0].contains("(Some(Merge), true, false)");
+    assert!(eventually(40, is_ready), "{:?}", c.look(&c.kept));
+    c.after("outdated", |g| drop(g.perform("POST", &format!("{repo}/contents/y.txt"), json!({"content": "eQ==", "message": "y", "branch": "main"}))));
+    assert!(c.look(&c.kept)[0].contains("(None, false, true)"), "{:?}", c.look(&c.kept));
+    // Asked right away, Gitea still says the old merge_base. It must not be kept.
+    c.after("updated", |g| {
+        assert!(eventually(40, || g.ask("dom", "POST", &format!("{repo}/pulls/1/update?style=merge"), Value::Null).0 == 200));
+        let sha = g.perform("GET", &format!("{repo}/pulls/1"), Value::Null)["head"]["sha"].as_str().unwrap().to_owned();
+        g.perform("POST", &format!("{repo}/statuses/{sha}"), json!({"context": "ci", "state": "success"}));
+    });
+    assert!(eventually(40, is_ready), "{:?}", c.look(&c.kept));
+    role("write");
     c.after("push", |g| drop(g.perform("POST", &format!("{repo}/contents/z.txt"), json!({"content": "eg==", "message": "z", "branch": "b"}))));
     g.perform("POST", &format!("{repo}/contents/x.txt"), json!({"content": "b3RoZXI=", "message": "x", "branch": "main", "new_branch": "c"}));
     c.after("second pull request", |g| drop(g.perform("POST", &format!("{repo}/pulls"), json!({"title": "fix: x", "head": "c", "base": "main"}))));
