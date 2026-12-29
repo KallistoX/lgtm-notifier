@@ -30,14 +30,14 @@
      "looks": [
        {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 2},
                     {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 2, "context": "lint", "status": "failure", "description": null}]}, "total": 2}],
-        "expect": {"pulls": {"a/b#1": {"step": "none", "red": true}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+        "expect": {"pulls": {"a/b#1": {"ready": false, "red": true}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
      ]},
     {"name": "without a total it reads until a page is empty",
      "looks": [
        {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": null},
                     {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 2, "context": "ci", "status": "pending", "description": null}]}, "total": null},
                     {"get": "a/b/commits/h1/status?page=3", "body": {"statuses": []}, "total": null}],
-        "expect": {"pulls": {"a/b#1": {"step": "none"}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+        "expect": {"pulls": {"a/b#1": {"ready": false}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
      ]},
     {"name": "the list grew while paging, one entry comes twice",
      "looks": [
@@ -50,7 +50,7 @@
        {"answers": [{"get": "a/b/commits/h1/status", "body": {"statuses": ["@green"]}, "total": 3},
                     {"get": "a/b/commits/h1/status?page=2", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}]}, "total": 2},
                     {"get": "a/b/commits/h1/status", "body": {"statuses": [{"id": 3, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "ci", "status": "failure", "description": null}]}, "total": 2}],
-        "expect": {"pulls": {"a/b#1": {"step": "none", "red": true}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
+        "expect": {"pulls": {"a/b#1": {"ready": false, "red": true}}, "completeRepos": ["a/b"], "mergeableRepos": ["a/b"]}}
      ]},
     {"name": "the list does not settle",
      "looks": [

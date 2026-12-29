@@ -2,7 +2,7 @@
 
 What Gitea answers, and what has to come out of it. The app and the notifier have to decide alike when a pull request is ready, so both have to pass every case here. `notifying/` and `reading/frugal.json` are for the notifier alone: only it decides when to notify, and only it remembers something from one look to the next. `reading/asked-for.json` is for the app alone: someone opens a notification and wants to see exactly this pull request.
 
-**A new rule needs a case, and it has to be in both languages.** The rules are in `Sources/LGTMCore/Rules/` and in `notifier/src/rules/`. The CI does not notice a missing one: the random comparison finds a rule that only one side has, but not what both do wrong, and it does not look at the loading. How the guard works is in the [README](../README.md#the-rules).
+**A new rule needs a case, and it has to be in both languages.** The rules are in `notifier/src/rules/` and, in Swift, in the app. The CI does not notice a missing one: the random comparison finds a rule that only one side has, but not what both do wrong, and it does not look at the loading. How the guard works is in the [README](../README.md#the-rules).
 
 Every file has `about`, `common` and `cases`. What is in `common` counts for each case that does not have the same field itself, and `null` takes it back. A field that is not described here is an error.
 
@@ -24,7 +24,7 @@ Every file has `about`, `common` and `cases`. What is in `common` counts for eac
 | Field | Usual | Meaning |
 |---|---|---|
 | `step` | `merge` | the button in the app: `merge`, `protected` (by overriding) or `none` |
-| `ready` | like `step` | whether there is a notification that it is ready |
+| `ready` | like `step` | whether there is a notification that it is ready. `false` if there is a button, but a check that is not required is red or still running |
 | `red` | `false` | whether a check failed |
 | `automatic` | `false` | whether it is merged automatically |
 | `unknown` | `[]` | `rules` or `files`, if the user may not read them |

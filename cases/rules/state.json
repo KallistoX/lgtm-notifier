@@ -52,6 +52,15 @@
     {"name": "the rules could not be read",
      "rules": null,
      "expect": {"step": "none", "unknown": ["rules"]},
-     "app": {"group": "waitingForChecks"}}
+     "app": {"group": "waitingForChecks"}},
+    {"name": "the rules could not be read, and a check is red",
+     "checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}],
+     "rules": null,
+     "expect": {"step": "none", "red": true, "unknown": ["rules"]}},
+    {"name": "draft, and a check that is not required is red",
+     "change": {"draft": true},
+     "checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "failure", "description": null}],
+     "rules": [{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["ci"]}],
+     "expect": {"step": "none", "red": true}}
   ]
 }

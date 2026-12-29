@@ -60,10 +60,10 @@ fn from_the_token_to_ready() {
         sha.clone_from(&o.pulls[0].pr.head.sha);
         let due = state.compare(&o, &Choice::default(), &catalog, now).due;
         due.iter().for_each(|d| state.accepted(d));
-        (due.len(), o.pulls[0].step(), sha.clone())
+        (due.len(), o.pulls[0].step(), o.pulls[0].is_ready(), sha.clone())
     };
-    let (due, step, sha) = look();
-    assert_eq!((due, step), (0, None));
+    let (due, step, is_ready, sha) = look();
+    assert_eq!((due, step, is_ready), (0, None, false));
     g.perform("POST", &format!("repos/dom/a/statuses/{sha}"), json!({"context": "ci", "state": "success"}));
     assert_eq!(look().0, 1);
     assert_eq!(look().0, 0);
@@ -110,8 +110,8 @@ impl Comparison<'_> {
             .pulls
             .iter()
             .map(|p| {
-                let (labels, step): (Vec<&str>, Option<Step>) = (p.pr.labels().collect(), p.step());
-                format!("{} {} {labels:?} {} {} {:?} {:?} {step:?} {}", p.id(), p.pr.title, p.pr.head.sha, p.pr.base.branch, p.pr.draft, p.pr.mergeable, p.is_red())
+                let (labels, button): (Vec<&str>, (Option<Step>, bool)) = (p.pr.labels().collect(), (p.step(), p.is_ready()));
+                format!("{} {} {labels:?} {} {} {:?} {:?} {button:?} {}", p.id(), p.pr.title, p.pr.head.sha, p.pr.base.branch, p.pr.draft, p.pr.mergeable, p.is_red())
             })
             .collect();
         all.sort();

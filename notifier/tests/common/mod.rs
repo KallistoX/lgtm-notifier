@@ -81,7 +81,7 @@ fn answer(v: &Pull, automatic: &BTreeSet<String>) -> Value {
         None => "not mentioned".into(),
     };
     let unknown: Vec<&str> = [("rules", v.protection_unknown()), ("files", v.files_unknown())].into_iter().filter(|u| u.1).map(|u| u.0).collect();
-    json!({"step": step, "ready": v.step().is_some(), "red": v.is_red(), "automatic": v.merges_automatically(automatic),
+    json!({"step": step, "ready": v.is_ready(), "red": v.is_red(), "automatic": v.merges_automatically(automatic),
         "unknown": unknown, "title": titles::title(v), "checks": checks})
 }
 

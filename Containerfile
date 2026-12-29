@@ -2,41 +2,12 @@
 # part of the program.
 #
 # Builds for the machine it runs on. Another one: `--platform linux/arm64`. The compiler is then emulated, which takes about ten times as long.
-# `--target gitea-probe` builds the image for the tests instead, see README.md.
+# `--target rust-tests` builds the image for the tests instead, see README.md.
 ARG GITEA=28.5.0@sha256:619803f3608fee9d3689e7747343f09ca341230a0c32122740802609b097fa3d
 ARG NTFY=v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
 
-# Swift's compiler and packages, for the tests of LGTMCore.
-FROM --platform=$BUILDPLATFORM docker.io/library/swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 AS packages
-WORKDIR /build
-COPY Package.swift Package.resolved ./
-# Empty folders are enough to fetch the packages.
-RUN mkdir -p Sources/LGTMCore/Resources Sources/LGTMCrypto Tests/LGTMCoreTests/Samples \
-    && swift package resolve --disable-dependency-cache --force-resolved-versions
-
 FROM docker.io/gitea/gitea:${GITEA} AS gitea
 FROM docker.io/binwiederhier/ntfy:${NTFY} AS ntfy
-
-# Swift and a real Gitea in one image. It runs without a network, so everything has to be here already.
-FROM packages AS gitea-probe
-# Gitea's binary needs the libraries of Alpine.
-COPY --from=gitea /app/gitea/gitea /usr/local/bin/gitea
-COPY --from=gitea /lib/ /musl/
-RUN cp /musl/ld-musl-*.so.1 /lib/ && useradd -m probe && gitea --version && git --version && cp -r /build /home/probe/build && chown -R probe /home/probe/build
-USER probe
-WORKDIR /home/probe/build
-CMD ["bash", "/repo/tools/gitea-probe/run.sh"]
-
-# The tests of the package. Compiles only what is ours, and without a network: `podman build --format docker --target swift-tests -t lgtm-swift-tests
-# -f Containerfile .` and then `podman run --rm --network none lgtm-swift-tests`
-FROM packages AS swift-tests
-# Encryption takes half of the time and hardly ever changes. Compiled with modules that are empty, it stays in a layer of its own.
-# In an archive that only gets unpacked at the start, because a layer cuts the times of files to whole seconds, and then Swift compiles everything again.
-RUN for t in Sources/LGTMCore Sources/LGTMCrypto Tests/LGTMCoreTests; do echo > "$t/Empty.swift"; done \
-    && swift build --build-tests --disable-automatic-resolution && tar --format=posix -cf /compiled.tar .build && rm -r /build/* .build
-COPY . /repo
-# So /build can be in memory.
-CMD ["bash", "-euc", "cp -r /repo/. /build; tar -xf /compiled.tar; swift test --disable-automatic-resolution 2>&1 | tee /tests.out; exit ${PIPESTATUS[0]}"]
 
 # The notifier in Rust, with its tests, and the iPhone in tools/end-to-end. It needs a network only to get ready, not to run:
 # `podman build --format docker --target rust-tests -t lgtm-rust-tests -f Containerfile .` and then `podman run --rm --network none lgtm-rust-tests`
@@ -62,8 +33,8 @@ COPY tools/drift-check ../tools/drift-check/
 COPY README.md ../
 COPY notifier ./
 RUN find src -name '*.rs' -exec touch {} +
-# With what Swift has decided in /comparison, it compares as well. WITH_GITEA=1 also runs the tests that start a real Gitea.
-CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test real_ntfy -- --ignored; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -e /comparison ]; then ../tools/drift-check/compare.sh /comparison; fi; if [ -n \"${WITH_GITEA:-}\" ]; then cargo test --offline --locked --test real_gitea -- --ignored --nocapture; fi"]
+# WITH_GITEA=1 also runs the tests that start a real Gitea.
+CMD ["sh", "-euc", "cargo fmt --check; cargo clippy --offline --locked --all-targets; cargo test --offline --locked; cargo test --offline --locked --test real_ntfy -- --ignored; cargo test --offline --locked --test cases -- --nocapture; target/debug/lgtm-notifier version; if [ -n \"${WITH_GITEA:-}\" ]; then cargo test --offline --locked --test real_gitea -- --ignored --nocapture; fi"]
 
 FROM rust AS build
 RUN apk add --no-cache make perl

@@ -121,7 +121,7 @@ impl NotificationState {
             e.statuses.retain(|k, _| k == Reason::New.key());
         }
         let is_automatic = v.pr.carries(&choice.automatic_labels);
-        let (is_ready, is_red) = (v.step().is_some(), v.is_red());
+        let (is_ready, is_red) = (v.is_ready(), v.is_red());
 
         for reason in [Reason::New, Reason::Ready, Reason::Red] {
             let k = reason.key();

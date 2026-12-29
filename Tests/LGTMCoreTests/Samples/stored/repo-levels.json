@@ -1,8 +1,0 @@
-{
-  "server" : "git.example",
-  "stufen" : {
-    "example/alle" : "alle",
-    "example/aus" : "aus",
-    "example/meine" : "meine"
-  }
-}

@@ -69,6 +69,26 @@
     {"name": "only the branch could be read, and it demands a check",
      "branch": {"protected": true, "required_approvals": 0, "enable_status_check": true, "status_check_contexts": ["ci"], "user_can_merge": true},
      "rules": null,
-     "expect": {"step": "none", "unknown": ["files"]}}
+     "expect": {"step": "none", "unknown": ["files"]}},
+    {"name": "changes a protected file, and a check that is not required is red",
+     "files": [{"filename": "flake.nix", "status": "changed", "additions": 1, "deletions": 0}],
+     "checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "failure", "description": null}],
+     "rules": [{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["ci"], "protected_file_patterns": "*.nix", "block_admin_merge_override": false}],
+     "expect": {"step": "protected", "ready": false, "red": true}},
+    {"name": "changes a protected file, and the required check is red",
+     "files": [{"filename": "flake.nix", "status": "changed", "additions": 1, "deletions": 0}],
+     "checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}],
+     "rules": [{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["ci"], "protected_file_patterns": "*.nix", "block_admin_merge_override": false}],
+     "expect": {"step": "none", "red": true}},
+    {"name": "only the branch could be read, and a check that is not required is red",
+     "checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "failure", "description": null}],
+     "branch": {"protected": true, "required_approvals": 0, "enable_status_check": true, "status_check_contexts": ["ci"], "user_can_merge": true},
+     "rules": null,
+     "expect": {"ready": false, "red": true, "unknown": ["files"]}},
+    {"name": "only the branch could be read, and the required check is red",
+     "checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}],
+     "branch": {"protected": true, "required_approvals": 0, "enable_status_check": true, "status_check_contexts": ["ci"], "user_can_merge": true},
+     "rules": null,
+     "expect": {"step": "none", "red": true, "unknown": ["files"]}}
   ]
 }

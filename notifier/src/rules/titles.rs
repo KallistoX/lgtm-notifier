@@ -17,7 +17,7 @@ pub fn title(pull: &Pull) -> String {
 }
 /// How the checks are doing, if that fits the reason.
 pub fn checks(pull: &Pull) -> Option<Checks> {
-    if pull.step().is_some() {
+    if pull.is_ready() {
         return Some(match &pull.checks[..] {
             [] => Checks::None,
             all if all.iter().any(Check::is_green) => Checks::Green,
@@ -79,8 +79,9 @@ fn bumps(text: &str) -> Vec<Bump> {
     let (Some(package), Some(change)) = (column("Package"), column("Change")) else { return result };
     for row in lines.map(fields) {
         let (Some(package), Some(change)) = (row.get(package), row.get(change)) else { continue };
-        let change = change.replace('`', "");
-        let versions: Vec<String> = change.split('→').map(|v| without_links(v).trim_matches([' ', '=', '~', '>', '^']).to_owned()).collect();
+        // Before splitting, because one link can be around both versions.
+        let change = without_links(&change.replace('`', ""));
+        let versions: Vec<String> = change.split('→').map(|v| v.trim_matches([' ', '=', '~', '>', '^']).to_owned()).collect();
         let [from, to] = &versions[..] else { continue };
         if from.is_empty() || to.is_empty() {
             continue;

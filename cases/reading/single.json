@@ -40,7 +40,7 @@
                     {"get": "a/b/pulls/1", "status": 500},
                     {"get": "a/b/pulls/2", "body": {"@": "pull", "number": 2, "head": {"sha": "h2", "ref": "t"}}},
                     {"get": "a/b/commits/h2/status", "body": {"statuses": [{"id": 1, "context": "ci", "status": "failure", "description": null}]}}],
-        "expect": {"pulls": {"a/b#2": {"step": "none", "red": true}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "notLoaded": ["a/b#1"]}}
+        "expect": {"pulls": {"a/b#2": {"ready": false, "red": true}}, "completeRepos": ["a/b", "a/c"], "mergeableRepos": ["a/b", "a/c"], "notLoaded": ["a/b#1"]}}
      ]}
   ]
 }

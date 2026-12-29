@@ -73,22 +73,31 @@ impl Pull {
     fn required_pending(&self) -> bool {
         self.missing_required || self.protection.as_ref().is_some_and(BranchProtection::requires_checks) && self.checks.is_empty()
     }
+    /// The same as in Gitea: if the rule demands checks without naming them, every single one is required.
+    fn is_required(&self, c: &Check) -> bool {
+        self.protection.as_ref().is_some_and(|p| p.requires_checks() && (p.required().is_empty() || p.required().iter().any(|pattern| glob::matches(&c.context, pattern, ""))))
+    }
     /// Something is in the way that neither time nor a label takes away.
     fn needs_someone(&self) -> bool {
         self.not_mergeable() || self.has(CheckState::Red) || self.protection_unknown() || self.changes_requested
     }
 
-    /// The button in the app. `None`: it cannot be merged.
+    /// The button in the app. `None`: Gitea would refuse to merge it. Only required checks count, another one may be red or still running.
     pub fn step(&self) -> Option<Step> {
         let p = self.protection.as_ref()?;
-        let waits = self.has(CheckState::Open) || self.required_pending() || self.missing_approvals > 0 || p.user_can_merge == Some(false);
-        if !self.pr.is_open() || self.needs_someone() || waits {
+        let holds = |c: &Check| matches!(c.state(), CheckState::Red | CheckState::Open) && self.is_required(c);
+        let waits = self.checks.iter().any(holds) || self.required_pending() || self.missing_approvals > 0 || p.user_can_merge == Some(false);
+        if !self.pr.is_open() || self.not_mergeable() || self.changes_requested || waits {
             return None;
         }
         if !self.changes_protected {
             return Some(Step::Merge);
         }
         p.allows_override().then_some(Step::Protected)
+    }
+    /// It can be merged, and there is nothing left to wait for or to look at: no check is red or still running, not even one that is not required.
+    pub fn is_ready(&self) -> bool {
+        self.step().is_some() && !self.has(CheckState::Red) && !self.has(CheckState::Open)
     }
     /// Checks failed, and someone has to look.
     pub fn is_red(&self) -> bool {

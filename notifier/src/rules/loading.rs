@@ -343,7 +343,7 @@ impl<S: Source> Look<'_, S> {
         let classify = |rules: &Rules| gather(&self.rechecked(repo, pulls, is_single), |p| (p.number, self.assembled(repo, p, rules)));
         let targets: BTreeSet<&str> = pulls.iter().map(|p| p.base.branch.as_str()).collect();
         let kept = self.kept.rules(repo, &targets, self.now).map(|rules| (classify(&rules), rules));
-        let looks_ready = |l: &Loaded| l.iter().any(|(_, r)| matches!(r, Ok(Some(p)) if p.step().is_some()));
+        let looks_ready = |l: &Loaded| l.iter().any(|(_, r)| matches!(r, Ok(Some(p)) if p.is_ready()));
         let earlier = match kept {
             Some((result, _)) if !looks_ready(&result) => return result,
             other => other,

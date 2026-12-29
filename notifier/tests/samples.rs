@@ -101,7 +101,7 @@ fn settings_from_swift() {
     assert_eq!(Settings::open(&sample("state-v1.bin"), &code()), Err(SlotError::Unreadable));
 }
 
-/// With everything in it. The same one as in `SenderTests.swift`.
+/// With everything in it. The same one as in `SenderTests.swift` in the app.
 fn state() -> State {
     let reasons = ["comment", "issue", "new", "ready", "red"].map(|k| CatalogEntry { key: k.into(), name: k.into(), on_by_default: k == "ready" });
     let labels = ["Kind/Bug", "Kind/Documentation", "Kind/Enhancement", "Kind/Feature", "Kind/Security", "Priority/High", "Priority/Low"];
@@ -217,7 +217,7 @@ fn pairing() -> Value {
     json!({"line": key.line(), "mark": key.mark(), "mailbox": key.mailbox()})
 }
 
-/// `RustSampleTests.swift` reads the same files. This one makes sure that the notifier still writes what is in there.
+/// `RustSampleTests.swift` in the app reads the same files. This one makes sure that the notifier still writes what is in there.
 #[test]
 fn still_written_the_same_way() {
     let sender = SenderKey::from_bytes(SENDER);

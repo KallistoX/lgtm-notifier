@@ -1,4 +1,4 @@
-//! Swift has decided about thousands of invented pull requests, see `ComparisonTests.swift`. Here the same has to come out.
+//! Swift has decided about thousands of invented pull requests, see `ComparisonTests.swift` in the app. Here the same has to come out.
 //!
 //! Needs the file that Swift wrote, in COMPARISON_FILE: `tools/drift-check/compare.sh`.
 
@@ -49,7 +49,7 @@ fn decides_like_swift() {
     // As often as this, every field that is asked for has to be there.
     let enough = all.pulls / 200;
     let unknown: BTreeSet<String> = asked().into_iter().filter(|f| all.fields.get(f).copied().unwrap_or(0) < enough).collect();
-    assert!(unknown.is_empty(), "The rules ask for {unknown:?}, and the invented answers do not have it. That belongs in Inventor.swift");
+    assert!(unknown.is_empty(), "The rules ask for {unknown:?}, and the invented answers do not have it. That belongs in Inventor.swift in the app");
 }
 
 fn compare(lines: &[&str]) -> Result {

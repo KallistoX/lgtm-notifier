@@ -68,8 +68,8 @@ struct Repo {
 }
 struct World {
     repos: Vec<Repo>,
-    /// By commit.
-    checks: BTreeMap<usize, &'static str>,
+    /// By commit: the required check, and one that is not required.
+    checks: BTreeMap<usize, [&'static str; 2]>,
     commits: usize,
     now: f64,
     look: usize,
@@ -94,7 +94,7 @@ impl World {
     }
     fn open(&mut self, d: &mut Dice) {
         let head = self.commit();
-        self.checks.insert(head, ["pending", "success", "failure"][d.below(3)]);
+        self.checks.insert(head, [["pending", "success", "failure"][d.below(3)], ["success", "success", "pending", "failure"][d.below(4)]]);
         let (now, has_conflict) = (self.now, d.one_in(4));
         let p = Pull {
             head,
@@ -143,7 +143,7 @@ impl World {
         let Some(p) = pulls.get_mut(n) else { return };
         match what {
             7 | 8 => {
-                self.checks.insert(head, "pending");
+                self.checks.insert(head, ["pending"; 2]);
                 p.head = head;
                 p.checked(d, look);
                 p.updated = now;
@@ -159,7 +159,7 @@ impl World {
             12 => p.concerns = !p.concerns,
             13 | 14 => p.is_approved = !p.is_approved,
             _ => {
-                self.checks.insert(p.head, ["success", "success", "failure", "pending"][d.below(4)]);
+                self.checks.get_mut(&p.head).unwrap()[usize::from(d.one_in(3))] = ["success", "success", "failure", "pending"][d.below(4)];
             }
         }
     }
@@ -221,7 +221,8 @@ impl Source for World {
                 ["pulls", n] => (r.json(pull(n), self.look), None),
                 ["pulls", n, "reviews"] => list(if r.pulls[pull(n)].is_approved { vec![json!({"id": 1, "state": "APPROVED", "official": true})] } else { vec![] }),
                 ["commits", c, "status"] => {
-                    let (l, n) = list(vec![json!({"id": 1, "context": "ci", "status": self.checks[&c[1..].parse().unwrap()]})]);
+                    let [ci, lint] = self.checks[&c[1..].parse().unwrap()];
+                    let (l, n) = list(vec![json!({"id": 1, "context": "ci", "status": ci}), json!({"id": 2, "context": "lint", "status": lint})]);
                     (json!({"statuses": l}), n)
                 }
                 ["branch_protections"] => {
@@ -241,11 +242,11 @@ impl Source for World {
     fn wait(&self) {}
 }
 
-type Seen = BTreeMap<String, (String, Option<Step>, String)>;
+type Seen = BTreeMap<String, (String, bool, Option<Step>, String)>;
 fn seen(o: &Overview) -> Seen {
     o.pulls
         .iter()
-        .map(|p| (p.id(), (p.pr.head.sha.clone(), p.step(), format!("{:?} {:?} {}", p.pr.draft, p.pr.mergeable.filter(|_| p.pr.draft != Some(true)), p.is_red()))))
+        .map(|p| (p.id(), (p.pr.head.sha.clone(), p.is_ready(), p.step(), format!("{:?} {:?} {}", p.pr.draft, p.pr.mergeable.filter(|_| p.pr.draft != Some(true)), p.is_red()))))
         .collect()
 }
 
@@ -300,7 +301,7 @@ fn run(seed: u64) -> (usize, usize) {
         for (id, p) in &ours {
             let is_new = with_new_rule.contains(id.split('#').next().unwrap());
             // With an old rule it may say too late that something is ready, but never that it is ready when it is not.
-            if !is_new || p.1.is_some() {
+            if !is_new || p.1 {
                 assert_eq!(p, &theirs[id], "{}, {id}", context());
             }
         }

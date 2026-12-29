@@ -265,34 +265,15 @@ Once a minute, one look:
 
 What it knows is in one file, `/state/state.json`. It opens no port. `lgtm-notifier health` tells the container whether it still works.
 
-## Packages
+## The code
 
 The notifier is in Rust, in [`notifier/`](notifier/). How a notification leaves it is behind `Channel`: `channel.rs` for LGTM, `ntfy.rs` for ntfy. Everything else does not know which one it is.
 
-The app is in Swift and takes `LGTMCore` from here: reading pull requests, boards and issues, ticking checkboxes, moving cards, changing labels, deciding what a pull request is waiting for, and encryption.
-
-`LGTMCore` depends on no other package. On Apple systems it encrypts with CryptoKit. Linux has none, so there `LGTMCrypto` adds [swift-crypto](https://github.com/apple/swift-crypto), and a program calls `useCrypto(LinuxCrypto())` first. An app that only uses `LGTMCore` does not even download it.
+The app is in Swift and has a repository of its own, which is not public. Whatever both have to agree on is here: the [rules](#the-rules) as cases in `cases/`, and the messages in `samples/`.
 
 ## Tests
 
-```bash
-swift test
-```
-
-In a sandbox on a Mac, `tools/test-mac.sh` does the same with the switches it needs there.
-
-`swift test` skips the Gitea probe. The probe starts a real Gitea and goes through signing in, reading, ticking checkboxes, moving cards, changing labels and merging. It needs a container. For another version of Gitea, add `--build-arg GITEA=<version>`:
-
-```bash
-podman build --target gitea-probe -t localhost/lgtm-gitea-probe -f Containerfile .
-```
-```bash
-podman run --rm --network none -v "$PWD":/repo:ro localhost/lgtm-gitea-probe
-```
-
-### The notifier
-
-Its tests run in a container:
+They run in a container:
 
 ```bash
 podman build --format docker --target rust-tests -t localhost/lgtm-rust-tests -f Containerfile .
@@ -307,25 +288,26 @@ They also send to a real ntfy, with and without a login. With `-e WITH_GITEA=1` 
 
 ### The rules
 
-App and notifier have to decide alike when a pull request is ready. That is in `Sources/LGTMCore/Rules/` for Swift, in `notifier/src/rules/` for Rust, and nowhere else. When there is a notification is only decided in Rust. Whoever changes a rule changes it in both languages, in the same pull request. The CI is red if one of these finds something:
+App and notifier have to decide alike when a pull request is ready. A notification is only worth something if the app then says so as well. In here that is in `notifier/src/rules/` and nowhere else, and the app has the same in Swift. When there is a notification is only decided here, in `notifying.rs`. The CI is red if one of these finds something:
 
 | Check | Red if |
 |---|---|
-| The files in [`cases/`](cases/README.md) | something else comes out in one of the languages, or a case has a field that nobody knows |
-| Random comparison: `ComparisonTests`, `compare.sh` | the two languages disagree about one of 5,000 invented pull requests or 300 settings. Before a new version it is four times as many. Every word and every number from the rules of both languages is built in. The commit decides which ones get invented, so a run can be repeated |
-| List of fields, part of the comparison and of the cases | a rule asks for a field of Gitea that the invented answers do not have, or for finding pull requests one that no case in `cases/reading/` has |
+| The files in [`cases/`](cases/README.md) | something else comes out |
 | `notifier/tests/sparing.rs` | in one of 100 invented sequences, before a new version 400, loading only what changed finds something else than loading everything |
-| `notifier/tests/real_gitea.rs` | the same, while a real Gitea goes through everything that can happen to a pull request. Only before a new version, and with `WITH_GITEA=1` |
-| `RuleGuardTests`, `notifier/tests/rule_guard.rs` | a field that decides something is used outside of the rules |
+| `notifier/tests/real_gitea.rs` | the same, while a real Gitea goes through everything that can happen to a pull request. Only before a new version, with a new Gitea, and with `WITH_GITEA=1` |
+| `notifier/tests/rule_guard.rs` | a field that decides something is used outside of the rules |
+| Comparison with the app, in pull requests | the app does not pass the same cases, a case has a field that nobody knows, the two disagree about one of 5,000 invented pull requests or 300 settings, or the app cannot read what the notifier writes. Before a new version it is 20,000. Every word and every number from the rules of both is built in. The commit decides which ones get invented, so a run can be repeated |
+| List of fields, part of the comparison and of the cases | a rule asks for a field of Gitea that the invented answers do not have, or for finding pull requests one that no case in `cases/reading/` has |
 
-If the comparison finds a difference, it prints it in the form of a case. Decide what is right, fix the other language, and put it into `cases/`. The comparison by hand, after Swift has written down what it decided:
+If the comparison finds a difference, it prints it in the form of a case. Decide what is right, fix the other side, and put it into `cases/`.
+
+The comparison needs the code of the app, so only our own CI does it. GitHub runs everything else before each version. By hand, with the app next to this folder and with Docker:
 
 ```bash
-COMPARISON_FILE=/tmp/comparison swift test --filter ComparisonTests
+../lgtm/werkzeuge/compare_notifier.sh .
 ```
-```bash
-podman run --rm --network none -v /tmp/comparison:/comparison:ro localhost/lgtm-rust-tests
-```
+
+**Changing a rule** takes a pull request here and one in the app, from branches with the same name. Then the one here is compared with that branch, otherwise with `main` of the app. The notifier goes first: the app is compared with its newest version, so its pull request only turns green once that is out.
 
 ### The whole path
 
@@ -349,7 +331,7 @@ Development happens on our own Gitea. This repository gets one commit for each v
 
 ## Language
 
-Code, names, comments, commit messages and documentation are in English. A few German words remain on purpose: the names under which older versions of the app stored something on a device (`CodingKeys`, `OlderNames.swift`, `Samples/stored`), and the examples in the tests that look for German text.
+Code, names, comments, commit messages and documentation are in English. A few German words remain on purpose, in the examples of the tests and in `samples/`.
 
 ## License
 

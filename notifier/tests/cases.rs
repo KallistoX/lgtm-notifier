@@ -1,4 +1,4 @@
-//! Every case in `cases/`. The app passes the same ones, see `CaseTests` in Swift.
+//! Every case in `cases/`. The app passes the same ones, see `CaseTests.swift` there.
 
 mod common;
 

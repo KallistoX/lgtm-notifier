@@ -87,6 +87,15 @@
        {"pulls": [{"@": "green", "change": {"draft": true}}], "expect": {}},
        {"pulls": [{"@": "green", "change": {"draft": true}}], "expect": {}},
        {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "one that is not required holds back ready, even though it can be merged",
+     "rules": [{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["ci"]}],
+     "settings": {"reasons": {"red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "pending", "description": null}]}], "expect": {}},
+       {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "failure", "description": null}]}], "expect": {"due": ["red a/b#1"]}},
+       {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "success", "description": null}]}], "expect": {"due": ["ready a/b#1"]}},
+       {"pulls": [{"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "success", "description": null}]}], "expect": {}}
      ]}
   ]
 }

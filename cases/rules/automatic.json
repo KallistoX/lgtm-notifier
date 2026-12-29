@@ -25,7 +25,7 @@
      "change": {"labels": [{"name": "auto"}]},
      "automatic": ["auto"],
      "checks": [{"id": 1, "context": "ci", "status": "pending", "description": null}],
-     "expect": {"step": "none", "automatic": true}},
+     "expect": {"ready": false, "automatic": true}},
     {"name": "a required check has not reported yet",
      "change": {"labels": [{"name": "auto"}]},
      "automatic": ["auto"],
@@ -35,7 +35,7 @@
      "change": {"labels": [{"name": "auto"}]},
      "automatic": ["auto"],
      "checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}],
-     "expect": {"step": "none", "red": true}},
+     "expect": {"ready": false, "red": true}},
     {"name": "no checks, and none are demanded",
      "change": {"labels": [{"name": "auto"}]},
      "automatic": ["auto"],
@@ -64,6 +64,12 @@
      "change": {"labels": [{"name": "café"}]},
      "automatic": ["café"],
      "checks": [{"id": 1, "context": "ci", "status": "success", "description": null}],
-     "expect": {"automatic": true}}
+     "expect": {"automatic": true}},
+    {"name": "only one that is not required still runs",
+     "change": {"labels": [{"name": "auto"}]},
+     "automatic": ["auto"],
+     "checks": [{"id": 1, "context": "ci", "status": "success", "description": null}, {"id": 2, "context": "lint", "status": "pending", "description": null}],
+     "rules": [{"rule_name": "main", "enable_status_check": true, "status_check_contexts": ["ci"]}],
+     "expect": {"ready": false, "automatic": true}}
   ]
 }
