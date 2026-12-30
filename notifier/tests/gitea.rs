@@ -55,7 +55,7 @@ impl Rig {
     /// How many searches there were for everything, and for changes only.
     fn searches(&self) -> (usize, usize) {
         let all: Vec<Request> = self.server.requests().into_iter().filter(|r| r.path.ends_with("/issues/search") && r.value("owner").is_some()).collect();
-        let changes = all.iter().filter(|r| r.value("since") == Some("2026-12-23T12:01:00Z")).count();
+        let changes = all.iter().filter(|r| r.value("since") == Some("2026-12-23T11:46:30Z")).count();
         (all.len() - changes, changes)
     }
     fn forget_requests(&self) {

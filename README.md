@@ -227,6 +227,8 @@ networks:
 | `Cannot connect to ntfy securely` | Set `CA_FILE` if you have your own certificate authority |
 | `Cannot send through ntfy` | Usually passes on its own. What still applies then is sent later. If it says that ntfy takes no more messages, you may have reached its limit for today |
 
+**A pull request looks ready, but nothing arrives?** If the branch protection blocks outdated pull requests, the notifier only reports it as ready once it is up to date with its target branch. It can only see that rule if the account of its token is an administrator of the repository.
+
 **Watch it yourself.** Nobody tells you when the notifier itself stops, so monitor it like your other services:
 
 - The container becomes `unhealthy` if it has not managed to look for 30 minutes, or if someone has to do something.

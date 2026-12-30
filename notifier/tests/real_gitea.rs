@@ -10,7 +10,7 @@ use lgtm_notifier::{
     date::Date,
     gitea::{AccessError, Gitea, GiteaError, encoded_path},
     http::Client,
-    kept::Kept,
+    kept::{Kept, OVERLAP},
     memory::NotificationState,
     rules::{
         loading::{LoadError, Look, Reply, Source},
@@ -85,8 +85,8 @@ impl Source for Counting<'_> {
         if a.status != 200 {
             return Err(LoadError::Http(a.status));
         }
-        // The search begins half a minute before the last look. Without that, only what Gitea itself counts as a change is found, and nobody has to wait here.
-        let time = a.header("Date").and_then(Date::read_http).map(|t| t + 30.0);
+        // The search begins some time before the last look. Without that, only what Gitea itself counts as a change is found, and nobody has to wait here.
+        let time = a.header("Date").and_then(Date::read_http).map(|t| t + OVERLAP);
         Ok(Reply { total: a.header("X-Total-Count").and_then(|h| h.parse().ok()), time, body: a.body })
     }
     fn wait(&self) {

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use crate::net::{Reply, Request, reply};
+use lgtm_notifier::date::Date;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -15,6 +16,23 @@ pub fn pulls(n: std::ops::RangeInclusive<i64>) -> Vec<Value> {
 }
 pub fn check(status: &str) -> Value {
     json!([{"id": 1, "context": "ci", "status": status, "description": null}])
+}
+
+/// Then the search goes by `updated_at` instead of `changed`.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    /// Gitea's own.
+    pub now: Date,
+    /// How far the clock of the proxy in front of it is ahead. The answers carry that one. In seconds, like the next one.
+    pub ahead: f64,
+    /// So long after a change the search finds it.
+    pub late: f64,
+}
+impl Clock {
+    fn finds(&self, p: &Value, since: Option<Date>) -> bool {
+        let updated = Date::read(p["updated_at"].as_str().unwrap()).unwrap();
+        updated.0 + self.late <= self.now.0 && since.is_none_or(|s| updated.0 >= s.0)
+    }
 }
 
 #[derive(Clone)]
@@ -40,6 +58,7 @@ pub struct Gitea {
     pub down: Option<Reply>,
     /// The server's clock.
     pub time: Option<&'static str>,
+    pub clock: Option<Clock>,
 }
 impl Gitea {
     pub fn new(repos: impl IntoIterator<Item = (&'static str, Repo)>) -> Self {
@@ -49,6 +68,7 @@ impl Gitea {
             scopes: vec!["read:issue", "read:repository"],
             down: None,
             time: None,
+            clock: None,
         }
     }
     pub fn repo(&mut self, name: &str) -> &mut Repo {
@@ -57,6 +77,9 @@ impl Gitea {
 
     pub fn answer(&self, r: &Request) -> Reply {
         let a = self.down.clone().unwrap_or_else(|| self.usual(r));
+        if let Some(c) = self.clock {
+            return a.with("Date", http(c.now + c.ahead));
+        }
         self.time.map_or(a.clone(), |t| a.with("Date", t))
     }
     fn usual(&self, r: &Request) -> Reply {
@@ -91,9 +114,13 @@ impl Gitea {
         let mut hits = vec![];
         // Like the real one, it does not care about upper and lower case.
         for (i, (name, repo)) in self.repos.iter().enumerate().filter(|(_, (n, _))| n.split('/').next().unwrap().eq_ignore_ascii_case(owner)) {
-            for p in if only_changes { &repo.changed } else { &repo.pulls } {
+            let since = r.value("since").map(|s| Date::read(s).unwrap());
+            let all = if only_changes && self.clock.is_none() { &repo.changed } else { &repo.pulls };
+            for p in all.iter().filter(|p| self.clock.is_none_or(|c| c.finds(p, since))) {
                 let id = (i as i64 + 1) * 1000 + p["number"].as_i64().unwrap();
-                hits.push(json!({"id": id, "number": p["number"], "repository": {"full_name": name}, "state": p.get("state").unwrap_or(&json!("open"))}));
+                hits.push(
+                    json!({"id": id, "number": p["number"], "repository": {"full_name": name}, "state": p.get("state").unwrap_or(&json!("open")), "updated_at": p["updated_at"]}),
+                );
             }
         }
         page(r, hits, Value::Array)
@@ -116,6 +143,14 @@ impl Repo {
             _ => reply(404, ""),
         }
     }
+}
+/// As in the header `Date`. Only for the days around the tests.
+fn http(d: Date) -> String {
+    let text = d.text();
+    let (day, time) = (text[8..10].parse::<usize>().unwrap(), &text[11..19]);
+    assert!(text.starts_with("2026-12-"), "{text}");
+    // 2026-12-01 is a Tuesday.
+    format!("{}, {day:02} Dec 2026 {time} GMT", ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][day % 7])
 }
 fn page(r: &Request, all: Vec<Value>, envelope: impl Fn(Vec<Value>) -> Value) -> Reply {
     let number = |name| r.value(name).unwrap().parse::<usize>().unwrap();

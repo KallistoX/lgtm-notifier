@@ -17,8 +17,10 @@ const EVERYTHING: f64 = 1800.0;
 /// No search tells about changes to these two.
 const RULES: f64 = 600.0;
 const REPOS: f64 = 600.0;
-/// So long before the last look the search for changes starts, for those that were being saved at that moment.
-const OVERLAP: f64 = 30.0;
+/// So long before the last look the search for changes starts. The time comes from the header of an answer. A proxy writes its own into it, which can be
+/// ahead of the one Gitea gives to a pull request, and Gitea adds a new one to its search only a while later. Whatever falls into the gap would not show up
+/// before everything is loaded again. Until a change is older than this, the list of its repository is loaded every time.
+pub const OVERLAP: f64 = 900.0;
 
 /// The rule for each target branch. Missing: it could not be read.
 pub type Rules = BTreeMap<String, BranchProtection>;
@@ -84,8 +86,8 @@ impl Kept {
     }
 
     pub fn heard(&self, time: Date) {
-        let mut c = self.content();
-        c.server_time = Some(c.server_time.filter(|t| *t > time).unwrap_or(time));
+        // Not the latest of all: Someone may have set the clock back. Answers that overtake each other are only moments apart.
+        self.content().server_time = Some(time);
     }
     /// To be asked before a search, not after it.
     pub fn server_time(&self) -> Option<Date> {

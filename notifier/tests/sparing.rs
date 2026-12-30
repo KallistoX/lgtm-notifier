@@ -79,6 +79,8 @@ struct World {
     look: usize,
     /// The server's clock is different.
     offset: f64,
+    /// And the clock of the proxy in front of it is ahead of that. The answers carry this one.
+    ahead: f64,
     requests: AtomicUsize,
 }
 
@@ -225,7 +227,9 @@ impl Source for World {
                     };
                     if is_wanted {
                         let state = if p.is_open { "open" } else { "closed" };
-                        hits.push(json!({"id": i * 1000 + n, "number": n + 1, "state": state, "repository": {"full_name": r.name}}));
+                        hits.push(
+                            json!({"id": i * 1000 + n, "number": n + 1, "state": state, "repository": {"full_name": r.name}, "updated_at": Date(p.updated + self.offset).text()}),
+                        );
                     }
                 }
             }
@@ -257,7 +261,7 @@ impl Source for World {
                 _ => panic!("{path}"),
             }
         };
-        Ok(Reply { body: serde_json::to_vec(&body).unwrap(), total, time: Some(Date((self.now + self.offset).floor())) })
+        Ok(Reply { body: serde_json::to_vec(&body).unwrap(), total, time: Some(Date((self.now + self.offset + self.ahead).floor())) })
     }
     fn wait(&self) {}
 }
@@ -273,7 +277,16 @@ fn seen(o: &Overview) -> Seen {
 /// How many requests both ways made, and how often a pull request was outdated.
 fn run(seed: u64) -> [usize; 3] {
     let mut d = Dice(seed);
-    let mut w = World { repos: vec![], checks: BTreeMap::new(), commits: 0, now: 1000.5, look: 0, offset: d.below(7200) as f64 - 3600.0, requests: AtomicUsize::new(0) };
+    let mut w = World {
+        repos: vec![],
+        checks: BTreeMap::new(),
+        commits: 0,
+        now: 1000.5,
+        look: 0,
+        offset: d.below(7200) as f64 - 3600.0,
+        ahead: [0, 0, 60, 800][d.below(4)] as f64,
+        requests: AtomicUsize::new(0),
+    };
     for _ in 0..1 + d.below(3) {
         w.repo(&mut d);
     }

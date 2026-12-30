@@ -5,7 +5,7 @@ mod fake;
 #[path = "common/net.rs"]
 mod net;
 
-use fake::{check, pull, pulls, repo};
+use fake::{Clock, check, pull, pulls, repo};
 use hpke::{Deserializable, Kem, OpModeR, Serializable, aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256, single_shot_open};
 use lgtm_notifier::{
     authorities::Authorities,
@@ -336,6 +336,63 @@ fn follows_the_choice_in_the_app() {
     r.rounds(&mut n, 1);
     assert_eq!(r.arrived(), ["red a/b#1"]);
     assert_eq!(r.told("settings"), 2);
+}
+
+/// Looks at Gitea every minute, and somewhere between two looks someone opens a pull request. After how many looks does it arrive?
+fn looks_until_a_new_one_arrives(ahead: f64, late: f64, seconds: f64) -> Option<usize> {
+    let mut r = Rig::new();
+    r.choose(|c| c.reasons.extend([("new".into(), switched(true))]));
+    let mut n = r.notifier();
+    let mut look = |r: &mut Rig| {
+        let now = r.now + 60.0;
+        r.gitea().clock = Some(Clock { now, ahead, late });
+        r.rounds(&mut n, 1);
+        r.arrived()
+    };
+    (0..3).for_each(|_| drop(look(&mut r)));
+    let mut p = pull(1);
+    p["created_at"] = json!((r.now + seconds).text());
+    p["updated_at"] = p["created_at"].clone();
+    r.set_pulls(vec![p]);
+    (1..=20).find(|_| look(&mut r).contains(&"new a/b#1".to_owned()))
+}
+/// A proxy puts its own time into the answers of Gitea, and that clock may be wrong.
+#[test]
+fn finds_a_new_one_although_a_clock_is_ahead() {
+    for ahead in [0.0, 60.0, 600.0] {
+        for seconds in [1.0, 20.0, 40.0, 59.0] {
+            assert_eq!(looks_until_a_new_one_arrives(ahead, 0.0, seconds), Some(1), "{ahead} s ahead, after {seconds} s");
+        }
+    }
+}
+/// Gitea adds a pull request to its search only afterwards, and that can take a while on a busy server.
+#[test]
+fn finds_a_new_one_although_the_search_is_late() {
+    for late in [60.0, 300.0] {
+        for seconds in [1.0, 20.0, 40.0, 59.0] {
+            let looks = looks_until_a_new_one_arrives(0.0, late, seconds).unwrap_or(99);
+            assert!(looks as f64 <= late / 60.0 + 1.0, "{late} s late, after {seconds} s: {looks}");
+        }
+    }
+}
+/// Someone corrected the clock, for example after a restart. What the search asks for must not stay in the future.
+#[test]
+fn finds_a_new_one_after_a_clock_was_set_back() {
+    let mut r = Rig::new();
+    r.choose(|c| c.reasons.extend([("new".into(), switched(true))]));
+    let mut n = r.notifier();
+    let mut look = |r: &mut Rig, ahead| {
+        r.gitea().clock = Some(Clock { now: r.now + 60.0, ahead, late: 0.0 });
+        r.rounds(&mut n, 1);
+        r.arrived()
+    };
+    (0..3).for_each(|_| drop(look(&mut r, 3600.0)));
+    let mut p = pull(1);
+    p["updated_at"] = json!((r.now + 20.0).text());
+    p["created_at"] = p["updated_at"].clone();
+    r.set_pulls(vec![p]);
+    let found = (1..=20).find(|_| look(&mut r, 0.0).contains(&"new a/b#1".to_owned()));
+    assert!(found.is_some_and(|n| n <= 2), "{found:?}");
 }
 
 /// The relay sees that value. It must stay the same for a pull request and tell nothing about it.
