@@ -117,7 +117,7 @@ What you want to hear about is set under `environment:`, and counts after `docke
 |---|---|---|
 | `GITEA_URL` | The address of your Gitea, as in the browser | required |
 | `DETAILS` | `neutral`: every notification only says that a pull request is waiting, and opens the list in Gitea. `full`: it names the repository, the number, the title and the state of the checks, and opens the pull request | `neutral` |
-| `EVENTS` | What to hear about, with commas in between: `ready` to merge, checks `failed`, `new` | `ready` |
+| `EVENTS` | What to hear about, with commas in between: `ready` to merge, checks `failed`, `new`. One that is new and ready at once is one notification | `ready` |
 | `REPOS` | For single repositories: `owner/a=hidden, owner/b=mine, owner/c=all`. Still counts after someone renames one | everything where you may merge, elsewhere only your own pull requests |
 | `AUTOMERGE_LABELS` | Pull requests with one of these labels get merged without you, so you only hear about them if something is wrong. With commas in between | none |
 

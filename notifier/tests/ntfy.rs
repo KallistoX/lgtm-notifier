@@ -181,7 +181,7 @@ fn neutral_unless_someone_wants_more() {
     r.rounds(&mut n, 2);
     let all = r.messages();
     assert_eq!(all[0]["title"], READY);
-    assert_eq!((all[1]["title"].clone(), all[1]["message"].clone()), (json!("LGTM"), json!("A pull request is waiting for you.")));
+    assert_eq!((all[1]["title"].clone(), all[1]["message"].clone()), (json!("LGTM"), json!("A new pull request is waiting for you.")));
     assert_eq!(all[1]["click"], format!("{}/pulls", r.base()));
     assert_eq!(all[1]["topic"], "secret-topic");
     assert_eq!(all.last().unwrap()["message"], "Several pull requests are waiting for you.");
@@ -215,6 +215,16 @@ fn everything_on_your_own_server() {
     assert_eq!(all[1]["click"], format!("{}/a/b/pulls/1", r.base()));
     assert_eq!(all.len(), 3);
     assert!(r.is_healthy());
+}
+
+#[test]
+fn new_and_ready_at_once_is_one_notification() {
+    let mut r = Rig::new();
+    let mut n = r.notifier(&[("DETAILS", "full"), ("EVENTS", "ready, new")]);
+    r.rounds(&mut n, 1);
+    r.set_pulls(pulls(1..=1));
+    r.rounds(&mut n, 3);
+    assert_eq!(r.arrived(), [READY, "New and ready to merge: a/b#1"]);
 }
 
 #[test]

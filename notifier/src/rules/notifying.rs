@@ -54,6 +54,8 @@ pub struct Due {
     pub number: i64,
     pub title: String,
     pub checks: Option<Checks>,
+    /// Ready, and nobody has heard of this pull request yet. Then this is the only notification about both.
+    pub is_new: bool,
     sha: String,
 }
 
@@ -122,6 +124,8 @@ impl NotificationState {
         }
         let is_automatic = v.pr.carries(&choice.automatic_labels);
         let (is_ready, is_red) = (v.is_ready(), v.is_red());
+        // What applies and has not been sent, and from when on to send it.
+        let mut waiting: Vec<(Reason, f64)> = vec![];
 
         for reason in [Reason::New, Reason::Ready, Reason::Red] {
             let k = reason.key();
@@ -160,11 +164,29 @@ impl NotificationState {
             }
             e.statuses.insert(k.to_owned(), Status::Waiting { since });
             let mut from = since.0 + (choice.delay(k) * 60) as f64;
-            if reason == Reason::Ready {
+            // A new one may be ready as well, and then one notification says both.
+            if reason == Reason::Ready || reason == Reason::New && choice.notifies(Reason::Ready.key(), &v.repo, &labels, catalog) {
                 from = from.max(e.since.0 + SETTLING);
             }
+            waiting.push((reason, from));
+        }
+        let is_waiting = |r: Reason, until: f64| waiting.iter().any(|(reason, from)| *reason == r && *from <= until);
+        let (is_new, ready_now) = (is_waiting(Reason::New, f64::INFINITY), is_waiting(Reason::Ready, now.0));
+        for &(reason, from) in &waiting {
+            if reason == Reason::New && ready_now {
+                continue;
+            }
             if from <= now.0 {
-                outcome.due.push(Due { reason, id: id.clone(), repo: v.repo.clone(), number: v.pr.number, title: titles::title(v), checks: titles::checks(v), sha: sha.clone() });
+                outcome.due.push(Due {
+                    reason,
+                    id: id.clone(),
+                    repo: v.repo.clone(),
+                    number: v.pr.number,
+                    title: titles::title(v),
+                    checks: titles::checks(v),
+                    is_new: is_new && reason == Reason::Ready,
+                    sha: sha.clone(),
+                });
             } else {
                 outcome.look_again = Some(Date(outcome.look_again.map_or(from, |l| l.0.min(from))));
             }
@@ -184,9 +206,11 @@ impl NotificationState {
         self.set(n, Status::Known {});
     }
     fn set(&mut self, n: &Due, new: Status) {
-        let status = self.pulls.get_mut(&n.id).filter(|e| e.sha == n.sha).and_then(|e| e.statuses.get_mut(n.reason.key()));
-        if let Some(s @ Status::Waiting { .. }) = status {
-            *s = new;
+        let Some(e) = self.pulls.get_mut(&n.id).filter(|e| e.sha == n.sha) else { return };
+        for reason in [Some(n.reason), n.is_new.then_some(Reason::New)].into_iter().flatten() {
+            if let Some(s @ Status::Waiting { .. }) = e.statuses.get_mut(reason.key()) {
+                *s = new;
+            }
         }
     }
 }

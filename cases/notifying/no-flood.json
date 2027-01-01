@@ -55,10 +55,12 @@
     {"name": "from what concerns me to everything and back",
      "looks": [
        {"expect": {}},
-       {"settings": {"reasons": {"red": {"isOn": true}, "ready": {"isOn": true}, "new": {"isOn": true}}, "repoLevels": {"a/b": "mine"}}, "leftOut": ["a/b#2", "a/b#3"], "pulls": ["@running"], "expect": {"due": ["new a/b#1"]}},
-       {"leftOut": ["a/b#2", "a/b#3"], "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
-       {"settings": {"reasons": {"red": {"isOn": true}, "new": {"isOn": true}, "ready": {"isOn": true}}, "repoLevels": {"a/b": "all"}}, "pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "running", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"due": ["new a/b#4"]}},
-       {"pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"due": ["ready a/b#3"]}},
+       {"settings": {"reasons": {"red": {"isOn": true}, "ready": {"isOn": true}, "new": {"isOn": true}}, "repoLevels": {"a/b": "mine"}}, "leftOut": ["a/b#2", "a/b#3"], "pulls": ["@running"], "expect": {"lookAgain": 20}},
+       {"after": 20, "leftOut": ["a/b#2", "a/b#3"], "pulls": ["@running"], "expect": {"due": ["new a/b#1"]}},
+       {"after": 40, "leftOut": ["a/b#2", "a/b#3"], "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}},
+       {"settings": {"reasons": {"red": {"isOn": true}, "new": {"isOn": true}, "ready": {"isOn": true}}, "repoLevels": {"a/b": "all"}}, "pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "running", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "running", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"due": ["new a/b#4"]}},
+       {"after": 40, "pulls": ["@green", {"@": "green", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {"due": ["ready a/b#3"]}},
        {"settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}, "repoLevels": {"a/b": "mine"}}, "leftOut": ["a/b#2", "a/b#3", "a/b#4"], "pulls": ["@green"], "expect": {"remembered": ["a/b#1", "a/b#2", "a/b#3", "a/b#4"]}},
        {"settings": {"reasons": {"ready": {"isOn": true}, "red": {"isOn": true}, "new": {"isOn": true}}, "repoLevels": {"a/b": "all"}}, "pulls": ["@green", {"@": "red", "change": {"number": 2}}, {"@": "green", "change": {"number": 3}}, {"@": "running", "change": {"number": 4, "created_at": "2026-12-23T12:02:50Z"}}], "expect": {}}
      ]},
@@ -73,7 +75,8 @@
      "looks": [
        {"expect": {}},
        {"settings": {"reasons": {"red": {"isOn": true}, "ready": {"isOn": true}, "new": {"isOn": true}}}, "completeRepos": ["a/b", "c/d"], "pulls": [{"@": "green", "repo": "c/d"}], "expect": {}},
-       {"completeRepos": ["a/b", "c/d", "e/f"], "pulls": [{"@": "green", "repo": "c/d"}, {"@": "running", "repo": "e/f", "change": {"created_at": "2026-12-23T12:01:40Z"}}], "expect": {"due": ["new e/f#1"]}}
+       {"completeRepos": ["a/b", "c/d", "e/f"], "pulls": [{"@": "green", "repo": "c/d"}, {"@": "running", "repo": "e/f", "change": {"created_at": "2026-12-23T12:01:40Z"}}], "expect": {"lookAgain": 20}},
+       {"after": 20, "completeRepos": ["a/b", "c/d", "e/f"], "pulls": [{"@": "green", "repo": "c/d"}, {"@": "running", "repo": "e/f", "change": {"created_at": "2026-12-23T12:01:40Z"}}], "expect": {"due": ["new e/f#1"]}}
      ]},
     {"name": "everything of a repository, and one gets ready at that moment",
      "looks": [

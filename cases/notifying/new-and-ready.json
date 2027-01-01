@@ -1,0 +1,119 @@
+{
+  "about": "New and ready at once",
+  "common": {
+    "pull": {"number": 1, "title": "fix: a title", "body": null, "html_url": "https://git.test/a/b/pulls/1", "created_at": "2026-12-22T12:00:00Z", "updated_at": "2026-12-22T12:00:00Z", "state": "open", "draft": false, "mergeable": true, "merged": false, "labels": [], "user": {"login": "ann"}, "head": {"sha": "s1", "ref": "topic"}, "base": {"ref": "main"}},
+    "bodies": {
+      "none": {"checks": []},
+      "green": {"checks": [{"id": 1, "context": "ci", "status": "success", "description": null}]},
+      "red": {"checks": [{"id": 1, "context": "ci", "status": "failure", "description": null}]},
+      "running": {"checks": [{"id": 1, "context": "ci", "status": "pending", "description": null}]}
+    }
+  },
+  "cases": [
+    {"name": "ready right away, one notification for both",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@none"], "expect": {"due": ["new and ready a/b#1"]}},
+       {"pulls": ["@none"], "expect": {}},
+       {"pulls": [{"@": "none", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": [{"@": "none", "change": {"head": {"sha": "s2", "ref": "topic"}}}], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "ready only later, one for each",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@running"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@running"], "expect": {"due": ["new a/b#1"]}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "the checks start within the first seconds",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@running"], "expect": {"due": ["new a/b#1"]}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "new waits for its delay and is ready before that",
+     "settings": {"reasons": {"new": {"isOn": true, "delay": 5}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@running"], "expect": {"lookAgain": 300}},
+       {"pulls": ["@running"], "expect": {"lookAgain": 240}},
+       {"pulls": ["@green"], "expect": {"due": ["new and ready a/b#1"]}},
+       {"after": 600, "pulls": ["@green"], "expect": {}}
+     ]},
+    {"name": "only ready waits for a delay",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true, "delay": 5}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@none"], "expect": {"due": ["new a/b#1"], "lookAgain": 280}},
+       {"after": 280, "pulls": ["@none"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "without ready, new waits for nothing",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": false}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"due": ["new a/b#1"]}},
+       {"pulls": ["@none"], "expect": {}}
+     ]},
+    {"name": "without new, ready does not say it",
+     "settings": {"reasons": {"new": {"isOn": false}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@none"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "it was there before, so it is not new",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "a draft is new, and ready later",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": [{"@": "none", "change": {"draft": true}}], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": [{"@": "none", "change": {"draft": true}}], "expect": {"due": ["new a/b#1"]}},
+       {"pulls": ["@none"], "expect": {"due": ["ready a/b#1"]}}
+     ]},
+    {"name": "new and red stay two",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@red"], "expect": {"due": ["red a/b#1"], "lookAgain": 20}},
+       {"after": 20, "pulls": ["@red"], "expect": {"due": ["new a/b#1"]}}
+     ]},
+    {"name": "comes back with both until the relay has it",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@none"], "answer": "none", "expect": {"due": ["new and ready a/b#1"]}},
+       {"pulls": ["@running"], "answer": "none", "expect": {"due": ["new a/b#1"]}},
+       {"pulls": ["@none"], "answer": "none", "expect": {"due": ["new and ready a/b#1"]}},
+       {"pulls": ["@none"], "expect": {"due": ["new and ready a/b#1"]}},
+       {"pulls": ["@none"], "expect": {}}
+     ]},
+    {"name": "nobody wants it, so neither of the two comes later",
+     "settings": {"reasons": {"new": {"isOn": true}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@none"], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@none"], "answer": "dropped", "expect": {"due": ["new and ready a/b#1"]}},
+       {"pulls": ["@running"], "expect": {}},
+       {"pulls": ["@none"], "expect": {}}
+     ]},
+    {"name": "new turned off while it waits",
+     "settings": {"reasons": {"new": {"isOn": true, "delay": 30}, "ready": {"isOn": true}, "red": {"isOn": true}}},
+     "looks": [
+       {"pulls": [], "expect": {}},
+       {"pulls": ["@running"], "expect": {"lookAgain": 1800}},
+       {"settings": {"reasons": {"new": {"isOn": false}, "ready": {"isOn": true}, "red": {"isOn": true}}}, "pulls": ["@green"], "expect": {"due": ["ready a/b#1"]}}
+     ]}
+  ]
+}

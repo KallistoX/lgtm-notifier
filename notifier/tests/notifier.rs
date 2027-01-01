@@ -240,7 +240,7 @@ impl Rig {
             .map(|m| match (m.get("notice"), m.get("count")) {
                 (Some(kind), Some(n)) => format!("{} {n}", text(kind)),
                 (Some(kind), None) => text(kind),
-                _ => format!("{} {}#{}", text(&m["reason"]), text(&m["target"]["repo"]), m["target"]["number"]),
+                _ => format!("{}{} {}#{}", if m.get("isNew").is_some() { "new and " } else { "" }, text(&m["reason"]), text(&m["target"]["repo"]), m["target"]["number"]),
             })
             .collect()
     }
@@ -320,6 +320,30 @@ fn nothing_twice_after_a_restart() {
     assert!(all.len() == 3 && all.iter().all(|s| *s == all[0]));
 }
 
+/// Without checks it is ready at once. That is one notification, and not two within seconds.
+#[test]
+fn new_and_ready_at_once_is_one_notification() {
+    for (checks, expected) in [(json!([]), vec!["new and ready a/b#1"]), (check("pending"), vec!["new a/b#1", "ready a/b#1"])] {
+        let mut r = Rig::new();
+        r.choose(|c| drop(c.reasons.insert("new".into(), switched(true))));
+        r.gitea().repo("a/b").checks = checks;
+        r.gitea().repo("a/b").broken = vec![("branch_protections", reply(200, "[]"))];
+        let mut n = r.notifier();
+        r.rounds(&mut n, 1);
+        r.arrived();
+        r.set_pulls(pulls(1..=1));
+        r.now = r.now + 60.0;
+        assert_eq!(n.round(r.now), r.now + 20.0);
+        assert_eq!(r.arrived(), nothing());
+        r.now = r.now + 20.0;
+        n.round(r.now);
+        assert_eq!(r.arrived(), expected[..1]);
+        r.gitea().repo("a/b").checks = check("success");
+        r.rounds(&mut n, 3);
+        assert_eq!(r.arrived(), expected[1..]);
+    }
+}
+
 fn switched(is_on: bool) -> ReasonChoice {
     ReasonChoice { is_on, labels: LabelFilter::default(), delay: 0 }
 }
@@ -383,7 +407,7 @@ fn stays_hidden_under_a_new_name() {
                 let p = fresh(2, r.now);
                 r.gitea().repo("x/other").pulls.push(p);
                 r.rounds(&mut n, 2);
-                assert_eq!(r.arrived(), ["new x/other#2", "ready x/other#2"]);
+                assert_eq!(r.arrived(), ["new and ready x/other#2"]);
             }
         }
     }
@@ -404,7 +428,7 @@ fn an_exception_moves_along() {
     let p = fresh(2, r.now);
     r.gitea().repo("a/c").pulls.push(p);
     r.rounds(&mut n, 2);
-    assert_eq!(r.arrived(), ["new a/c#2", "ready a/c#2"]);
+    assert_eq!(r.arrived(), ["new and ready a/c#2"]);
 }
 
 /// The old name is free then, and nobody has hidden what comes there.
@@ -423,7 +447,7 @@ fn another_one_with_the_old_name() {
         r.gitea().repo(name).pulls.push(p);
     }
     r.rounds(&mut n, 2);
-    assert_eq!(r.arrived(), ["new a/b#1", "ready a/b#1"]);
+    assert_eq!(r.arrived(), ["new and ready a/b#1"]);
 }
 
 /// Later the app notices, and its settings have the names from now. That must not swap it back. Or it was faster than the notifier.
@@ -460,7 +484,7 @@ fn two_swapped_their_names() {
                 repo.changed = vec![p];
             }
             r.rounds(&mut n, 2);
-            assert_eq!(r.arrived(), [format!("new a/b#{i}"), format!("ready a/b#{i}")], "notifier first: {notifier_is_first}, app knows: {app_knows}");
+            assert_eq!(r.arrived(), [format!("new and ready a/b#{i}")], "notifier first: {notifier_is_first}, app knows: {app_knows}");
         }
     }
 }
@@ -505,7 +529,7 @@ fn a_new_name_costs_requests_only_once() {
 /// Looks at Gitea every minute, and somewhere between two looks someone opens a pull request. After how many looks does it arrive?
 fn looks_until_a_new_one_arrives(ahead: f64, late: f64, seconds: f64) -> Option<usize> {
     let mut r = Rig::new();
-    r.choose(|c| c.reasons.extend([("new".into(), switched(true))]));
+    r.choose(|c| c.reasons.extend([("new".into(), switched(true)), ("ready".into(), switched(false))]));
     let mut n = r.notifier();
     let mut look = |r: &mut Rig| {
         let now = r.now + 60.0;
@@ -543,7 +567,7 @@ fn finds_a_new_one_although_the_search_is_late() {
 #[test]
 fn finds_a_new_one_after_a_clock_was_set_back() {
     let mut r = Rig::new();
-    r.choose(|c| c.reasons.extend([("new".into(), switched(true))]));
+    r.choose(|c| c.reasons.extend([("new".into(), switched(true)), ("ready".into(), switched(false))]));
     let mut n = r.notifier();
     let mut look = |r: &mut Rig, ahead| {
         r.gitea().clock = Some(Clock { now: r.now + 60.0, ahead, late: 0.0 });
@@ -618,14 +642,15 @@ fn many_at_once_become_one() {
     assert_eq!(r.arrived(), ["set-up", "several 6"]);
 }
 
-/// The app says "7 pull requests", so that is what has to be counted. One can be new and ready at the same time.
+/// The app says "7 pull requests", so that is what has to be counted. One can be new and red at the same time.
 #[test]
 fn counts_pull_requests_and_not_reasons() {
     let mut r = Rig::new();
     let mut n = r.notifier();
-    r.choose(|c| c.reasons.extend([("new".into(), switched(true))]));
+    r.choose(|c| c.reasons.extend(["new", "red"].map(|k| (k.into(), switched(true)))));
     r.rounds(&mut n, 1);
     r.refuse("/v1/notification", 503, "apns_unavailable", Some(5));
+    r.gitea().repo("a/b").checks = check("failure");
     r.set_pulls(pulls(1..=3));
     r.rounds(&mut n, 2);
     r.accept();

@@ -52,7 +52,7 @@ Fields of a look, all but `expect` can be missing:
 | `notLoaded`, `leftOut`, `onRequest`, `closed`, `completeRepos`, `mergeableRepos` | as in `reading/`. Usually `a/b` is complete, and what is complete is mergeable |
 | `answer` | what the relay says about the notifications of this look: `accepted` (usual), `dropped` or `none` |
 | `earlier` | the same for those that got no answer before. It arrives after this look |
-| `expect` | `due`: the notifications, like `ready a/b#1`. `lookAgain`: in how many seconds, if not at the usual time. `remembered`: which pull requests it still knows, not compared if missing |
+| `expect` | `due`: the notifications, like `ready a/b#1`, or `new and ready a/b#1` if one says both. `lookAgain`: in how many seconds, if not at the usual time. `remembered`: which pull requests it still knows, not compared if missing |
 
 ## `reading/`: everything that is open
 

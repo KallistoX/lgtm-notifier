@@ -156,7 +156,7 @@ fn notifying(c: &Object) -> Vec<String> {
             open.extend(outcome.due.clone());
         }
         state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-        let mut due: Vec<String> = outcome.due.iter().map(|d| format!("{} {}", d.reason.key(), d.id)).collect();
+        let mut due: Vec<String> = outcome.due.iter().map(|d| format!("{}{} {}", if d.is_new { "new and " } else { "" }, d.reason.key(), d.id)).collect();
         due.sort();
         let mut result = json!({"due": due, "remembered": state.pulls.keys().collect::<Vec<_>>()});
         if let Some(t) = outcome.look_again {

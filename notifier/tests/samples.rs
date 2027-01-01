@@ -183,6 +183,19 @@ fn item() -> Content {
         // Longer than fits, with an emoji of four people right where it ends.
         title: format!("Größer: \"a/b\" {}👨‍👩‍👧‍👦 und mehr", "x".repeat(370)),
         checks: Some(Checks::Failed("build".into())),
+        is_new: false,
+    })
+}
+/// Since 1.7.4.
+fn new_and_ready() -> Content {
+    Content::Item(Item {
+        server: "git.example".into(),
+        repo: "example/web".into(),
+        number: 12,
+        reason: "ready".into(),
+        title: "fix: a title".into(),
+        checks: Some(Checks::None),
+        is_new: true,
     })
 }
 fn memory() -> Memory {
@@ -228,6 +241,7 @@ fn still_written_the_same_way() {
     assert_eq!(opened(&sample("rust/message-notice-v1.bin")), Content::Notice(Notice::NewSender).plaintext(&code().address, AT).unwrap());
     assert_eq!(opened(&sample("rust/message-several-v1.bin")), Content::Several(9).plaintext(&code().address, AT).unwrap());
     assert_eq!(opened(&sample("rust/message-item-v1.bin")), item().plaintext(&code().address, AT).unwrap());
+    assert_eq!(opened(&sample("rust/message-new-and-ready-v1.bin")), new_and_ready().plaintext(&code().address, AT).unwrap());
     assert_eq!(sample("rust/memory.json"), json::sorted(&memory()));
     assert_eq!(Settings::open(&sample("rust/settings-v1.bin"), &code()).unwrap(), settings());
     let expected = json!({"fingerprint": code().fingerprint(), "collapseID": code().collapse_id("example/web#12 ready"), "sender": base64_standard(&sender.id())});
@@ -247,6 +261,7 @@ fn write() {
     put("message-notice-v1.bin", Content::Notice(Notice::NewSender).seal(&c.address, AT, &iphone().public_key()).unwrap());
     put("message-several-v1.bin", Content::Several(9).seal(&c.address, AT, &iphone().public_key()).unwrap());
     put("message-item-v1.bin", item().seal(&c.address, AT, &iphone().public_key()).unwrap());
+    put("message-new-and-ready-v1.bin", new_and_ready().seal(&c.address, AT, &iphone().public_key()).unwrap());
     put("memory.json", json::sorted(&memory()));
     put("settings-v1.bin", Slot::Settings.seal(json::sorted(&settings()), &SLOT, &SenderKey::from_bytes(SIGNING)).unwrap());
     put("pairing-v1.bin", seal(&c.text(), &PairingKey::from_bytes(PAIRING).line()).unwrap());

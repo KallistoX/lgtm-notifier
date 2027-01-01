@@ -45,7 +45,8 @@
      "looks": [
        {"pulls": ["@running"], "expect": {}},
        {"settings": {"reasons": {"new": {"isOn": true}}}, "pulls": ["@running"], "expect": {}},
-       {"pulls": ["@running", {"@": "running", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {"due": ["new a/b#2"]}},
+       {"pulls": ["@running", {"@": "running", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {"lookAgain": 20}},
+       {"after": 20, "pulls": ["@running", {"@": "running", "change": {"number": 2, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {"due": ["new a/b#2"]}},
        {"pulls": ["@running", {"@": "running", "change": {"number": 2, "head": {"sha": "s2", "ref": "topic"}, "created_at": "2026-12-23T12:00:00Z"}}], "expect": {}}
      ]},
     {"name": "without a choice only ready",

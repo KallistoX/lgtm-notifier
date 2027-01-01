@@ -55,6 +55,8 @@ pub struct Item {
     pub reason: String,
     pub title: String,
     pub checks: Option<Checks>,
+    /// Nobody has heard of this pull request yet, although `reason` is something else.
+    pub is_new: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +92,9 @@ struct Raw<'a> {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checks: Option<RawChecks>,
+    /// Only if it is `true`. An app from before that does not know it and only names the reason.
+    #[serde(rename = "isNew", skip_serializing_if = "Option::is_none")]
+    is_new: Option<bool>,
 }
 #[derive(Serialize)]
 struct RawTarget<'a> {
@@ -146,6 +151,7 @@ impl Content {
                     };
                     RawChecks { kind, name, count }
                 }),
+                is_new: i.is_new.then_some(true),
                 ..raw
             },
         }
@@ -177,7 +183,7 @@ mod tests {
         DeliveryAddress::parse(&format!("pra_{}", base64url([5; 32]))).unwrap()
     }
     fn item(title: &str, checks: Option<Checks>) -> Content {
-        Content::Item(Item { server: "git.example".into(), repo: "example/web".into(), number: 12, reason: "red".into(), title: title.into(), checks })
+        Content::Item(Item { server: "git.example".into(), repo: "example/web".into(), number: 12, reason: "red".into(), title: title.into(), checks, is_new: false })
     }
     fn read(c: &Content) -> Value {
         let d = c.plaintext(&address(), 1_798_000_000).unwrap();
@@ -203,6 +209,8 @@ mod tests {
         ] {
             assert_eq!(read(&item("A", Some(c)))["checks"], expected);
         }
+        let Content::Item(i) = item("A", None) else { unreachable!() };
+        assert_eq!(read(&Content::Item(Item { is_new: true, ..i }))["isNew"], true);
     }
 
     #[test]
@@ -229,7 +237,7 @@ mod tests {
 
     #[test]
     fn does_not_fit() {
-        let long = Content::Item(Item { server: "s".repeat(1500), repo: String::new(), number: 1, reason: String::new(), title: String::new(), checks: None });
+        let long = Content::Item(Item { server: "s".repeat(1500), repo: String::new(), number: 1, reason: String::new(), title: String::new(), checks: None, is_new: false });
         assert_eq!(long.plaintext(&address(), 0), Err(MessageError::TooLarge));
         // With this one, everything would be encrypted for everybody.
         assert_eq!(Content::Notice(Notice::Probe).seal(&address(), 0, &[0; 32]), Err(MessageError::BadKey));

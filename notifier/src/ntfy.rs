@@ -135,7 +135,7 @@ impl NtfyChannel {
             }
             // The link leads to the list, because the address of a pull request says which one it is.
             Message::Pull(d) => {
-                let text = Text::new("LGTM", "A pull request is waiting for you.").with(list);
+                let text = Text::new("LGTM", if d.is_new { "A new pull request is waiting for you." } else { "A pull request is waiting for you." }).with(list);
                 self.send(&text, &format!("{} {}", d.id.to_lowercase(), d.reason.key()), keeper, now)
             }
             Message::Several(n) => {
@@ -289,6 +289,7 @@ fn remember(keeper: &mut Keeper, f: impl Fn(&mut NtfyMemory)) {
 
 fn full(d: &Due) -> Text {
     let what = match d.reason {
+        Reason::Ready if d.is_new => "New and ready to merge",
         Reason::Ready => "Ready to merge",
         Reason::Red => "Checks failed",
         Reason::New => "New pull request",

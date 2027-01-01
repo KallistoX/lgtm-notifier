@@ -285,7 +285,7 @@ impl AppChannel {
         match m {
             Message::Pull(d) => {
                 let (server, repo, reason) = (self.gitea.display.clone(), d.repo.clone(), d.reason.key());
-                let item = Item { server, repo, number: d.number, reason: reason.into(), title: d.title.clone(), checks: d.checks.clone() };
+                let item = Item { server, repo, number: d.number, reason: reason.into(), title: d.title.clone(), checks: d.checks.clone(), is_new: d.is_new };
                 // A new commit replaces the notification about the old one.
                 self.send(&Content::Item(item), &format!("{} {reason}", d.id.to_lowercase()), now)
             }
