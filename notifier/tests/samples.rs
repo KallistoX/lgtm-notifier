@@ -13,6 +13,7 @@ use lgtm_notifier::{
     memory::{AppMemory, Entry, Keeper, Memory, NotificationState, Status},
     message::{Checks, Content, Item, Notice},
     pairing::{PairingKey, seal},
+    renamed::Meant,
     settings::{Choice, FilterKind, LabelFilter, ReasonChoice, RepoLevel, Settings},
     setup_code::SetupCode,
     slot::{Slot, SlotError},
@@ -209,6 +210,8 @@ fn memory() -> Memory {
         healthy_until: Some(Date(819_694_660.5)),
         app: Some(AppMemory { code: code().fingerprint(), key: SenderKey::from_bytes(SENDER), number: 7, welcomed: true, announced: true }),
         ntfy: None,
+        // Not in these files, they are older.
+        repos: Meant::default(),
     }
 }
 

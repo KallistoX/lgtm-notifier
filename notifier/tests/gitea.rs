@@ -11,6 +11,7 @@ use lgtm_notifier::{
     date::Date,
     gitea::{AccessError, Account, Gitea, GiteaError, Pause, Snapshot},
     http::Failure,
+    renamed::Meant,
     rules::loading::LoadError,
     settings::{Choice, RepoLevel},
 };
@@ -26,6 +27,7 @@ struct Rig {
     world: Arc<Mutex<fake::Gitea>>,
     server: Server,
     gitea: Gitea,
+    meant: Meant,
     now: Date,
 }
 fn connected(server: &Server, path: &str) -> Gitea {
@@ -35,7 +37,7 @@ fn rig(world: fake::Gitea) -> Rig {
     let world = Arc::new(Mutex::new(world));
     let w = world.clone();
     let server = answering(None, move |r| w.lock().unwrap().answer(r));
-    Rig { gitea: connected(&server, ""), world, server, now: Date(0.0) }
+    Rig { gitea: connected(&server, ""), world, server, meant: Meant::default(), now: Date(0.0) }
 }
 impl Rig {
     fn change(&self, f: impl FnOnce(&mut fake::Gitea)) {
@@ -47,7 +49,9 @@ impl Rig {
     }
     fn look_with(&mut self, choice: &Choice) -> Snapshot {
         self.now = self.now + 60.0;
-        self.gitea.snapshot(choice, self.now)
+        let s = self.gitea.snapshot(choice, &self.meant, self.now);
+        self.meant = s.meant.clone();
+        s
     }
     fn ids(&mut self) -> Vec<String> {
         ids(&self.look())

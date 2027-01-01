@@ -6,6 +6,7 @@ use crate::{
     http::{Answer, Client, Failure},
     kept::Kept,
     parallel::{AT_ONCE, gather},
+    renamed::{Meant, Names},
     rules::{
         loading::{Entry, LoadError, Look, Reply, Source},
         notifying::Overview,
@@ -14,7 +15,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Condvar, Mutex, MutexGuard},
     thread,
     time::Duration,
@@ -86,12 +87,52 @@ impl Events {
     }
 }
 
+/// What every repository is called, from all answers so far. The latest one counts.
+#[derive(Default)]
+struct Seen {
+    names: Names,
+    /// One of them had another name before.
+    is_renamed: bool,
+}
+impl Seen {
+    fn add(&mut self, new: Names) {
+        let taken: BTreeSet<&String> = new.values().collect();
+        // Another one has the name now. What that one is called instead, a later answer says.
+        self.names.retain(|number, name| new.contains_key(number) || !taken.contains(name));
+        self.is_renamed |= new.iter().any(|(number, name)| self.names.get(number).is_some_and(|old| old != name));
+        self.names.extend(new);
+    }
+}
+/// The repositories in an answer. Only the list of them and the search for pull requests say their numbers.
+fn repos_in(path: &str, body: &[u8]) -> Names {
+    #[derive(Deserialize)]
+    struct Repo {
+        id: Option<i64>,
+        full_name: String,
+    }
+    #[derive(Deserialize)]
+    struct List {
+        data: Option<Vec<Repo>>,
+    }
+    #[derive(Deserialize)]
+    struct Hit {
+        repository: Repo,
+    }
+    let repos: Option<Vec<Repo>> = match path {
+        "search" => serde_json::from_slice::<List>(body).ok().and_then(|l| l.data),
+        "issues/search" => serde_json::from_slice::<Option<Vec<Hit>>>(body).ok().flatten().map(|hits| hits.into_iter().map(|h| h.repository).collect()),
+        _ => None,
+    };
+    repos.into_iter().flatten().filter_map(|r| Some((r.id?, r.full_name))).collect::<BTreeMap<_, _>>()
+}
+
 struct Connection {
     client: Client,
     /// The whole header.
     authorization: String,
     recheck: Duration,
     events: Mutex<Events>,
+    seen: Mutex<Seen>,
     /// How many requests are on their way.
     running: Mutex<usize>,
     is_free: Condvar,
@@ -100,6 +141,9 @@ struct Connection {
 impl Connection {
     fn events(&self) -> MutexGuard<'_, Events> {
         self.events.lock().expect("no panic")
+    }
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().expect("no panic")
     }
     /// `path` is below `/api/v1/`.
     fn ask(&self, path: &str) -> Result<Answer, Failure> {
@@ -140,6 +184,7 @@ impl Source for Connection {
         *self.running.lock().expect("no panic") -= 1;
         self.is_free.notify_one();
         let a = a?;
+        self.seen().add(repos_in(path, &a.body));
         let number = a.header("X-Total-Count").and_then(|h| h.parse().ok());
         Ok(Reply { total: number, time: a.header("Date").and_then(Date::read_http), body: a.body })
     }
@@ -172,6 +217,10 @@ pub struct Snapshot {
     pub result: Result<Overview, GiteaError>,
     /// Set even if something arrived anyway.
     pub pause: Option<Pause>,
+    /// What was chosen, with the names that the repositories have now.
+    pub choice: Choice,
+    /// To be passed on to the next look, also after a restart.
+    pub meant: Meant,
 }
 
 pub struct Gitea {
@@ -185,7 +234,7 @@ impl Gitea {
     pub fn new(base: &str, token: &str, authorities: &Authorities, environment: impl Fn(&str) -> Option<String>, recheck: Duration) -> Result<Self, LoadError> {
         let client = Client::new(base, authorities, environment).map_err(LoadError::Network)?;
         let authorization = format!("token {token}");
-        let connection = Connection { client, authorization, recheck, events: Mutex::default(), running: Mutex::default(), is_free: Condvar::new() };
+        let connection = Connection { client, authorization, recheck, events: Mutex::default(), seen: Mutex::default(), running: Mutex::default(), is_free: Condvar::new() };
         Ok(Self { connection, kept: Kept::default(), account: None })
     }
 
@@ -242,9 +291,10 @@ impl Gitea {
     }
 
     /// Everything that is open. Verifies the token the first time, and again if a scope turns out to be missing.
-    pub fn snapshot(&mut self, choice: &Choice, now: Date) -> Snapshot {
+    pub fn snapshot(&mut self, choice: &Choice, meant: &Meant, now: Date) -> Snapshot {
         *self.connection.events() = Events::default();
-        let mut result = self.look(choice, now);
+        let (mut choice, mut meant) = (choice.clone(), meant.clone());
+        let mut result = self.look(&mut choice, &mut meant, now);
         match &result {
             Ok(o) if o.not_loaded.is_empty() => {}
             Ok(_) => self.kept.forget(),
@@ -261,14 +311,36 @@ impl Gitea {
                 }
             }
         }
-        Snapshot { result, pause: self.connection.events().pause }
+        Snapshot { result, pause: self.connection.events().pause, choice, meant }
     }
-    fn look(&mut self, choice: &Choice, now: Date) -> Result<Overview, GiteaError> {
+    /// Only if it succeeds does it change the two.
+    fn look(&mut self, choice: &mut Choice, meant: &mut Meant, now: Date) -> Result<Overview, GiteaError> {
         let account = match &self.account {
             Some(a) => a.id,
             None => self.verify()?.id,
         };
-        let result = Look { source: &self.connection, kept: &self.kept, account, now }.load(choice);
+        // Whoever changed the settings may know about a new name that is not known here yet.
+        if !meant.is_for(choice) {
+            self.kept.forget();
+        }
+        let mut tries = 0;
+        let result = loop {
+            tries += 1;
+            self.connection.seen().is_renamed = false;
+            let used = meant.applied(choice, &self.connection.seen().names).1;
+            let result = Look { source: &self.connection, kept: &self.kept, account, now }.load(&used);
+            let seen = self.connection.seen();
+            let (next, settled) = meant.applied(choice, &seen.names);
+            // Nothing that is kept fits any more, and a hidden repository may have been loaded.
+            if result.is_ok() && tries < 3 && (seen.is_renamed || settled != used) {
+                self.kept.forget();
+                continue;
+            }
+            if result.is_ok() {
+                (*choice, *meant) = (used, next);
+            }
+            break result;
+        };
         if self.connection.events().lacks_scope {
             self.verify()?;
         }

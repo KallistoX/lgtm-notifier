@@ -12,12 +12,13 @@ use lgtm_notifier::{
     http::Client,
     kept::{Kept, OVERLAP},
     memory::NotificationState,
+    renamed::Meant,
     rules::{
         loading::{LoadError, Look, Reply, Source},
         notifying::Overview,
         pull::Step,
     },
-    settings::Choice,
+    settings::{Choice, RepoLevel},
     state::{Catalog, CatalogEntry},
 };
 use serde_json::{Value, json};
@@ -55,7 +56,7 @@ fn from_the_token_to_ready() {
     let (mut state, mut now, mut sha) = (NotificationState::default(), Date::now(), String::new());
     let mut look = || {
         now = now + 60.0;
-        let o = a.snapshot(&Choice::default(), now).result.unwrap();
+        let o = a.snapshot(&Choice::default(), &Meant::default(), now).result.unwrap();
         assert!(o.not_loaded.is_empty() && o.pulls.len() == 1 && !o.pulls[0].protection_unknown());
         sha.clone_from(&o.pulls[0].pr.head.sha);
         let due = state.compare(&o, &Choice::default(), &catalog, now).due;
@@ -212,4 +213,37 @@ fn loading_what_changed_finds_everything() {
         g.perform("POST", "repos/dom/n/contents/x.txt", json!({"content": "eA==", "message": "x", "branch": "main", "new_branch": "b"}));
         g.perform("POST", "repos/dom/n/pulls", json!({"title": "feat: n", "head": "b", "base": "main"}));
     });
+}
+
+/// The answers say the number of each repository, and it stays when someone renames one.
+#[test]
+#[ignore = "needs a real Gitea"]
+fn hidden_under_a_new_name() {
+    let g = ThrowawayGitea::start("renamed");
+    let mut a = g.access(&g.token("r", &EXACT));
+    // Something that concerns leo, so that it shows up in the search even while the repository is hidden.
+    g.perform_as("leo", "POST", "repos/dom/a/contents/l.txt", json!({"content": "bA==", "message": "l", "branch": "main", "new_branch": "l"}));
+    g.perform_as("leo", "POST", "repos/dom/a/pulls", json!({"title": "feat: l", "head": "l", "base": "main"}));
+    let choice = Choice { repo_levels: [("dom/a".into(), RepoLevel::Hidden)].into(), ..Choice::default() };
+    let (mut meant, now) = (Meant::default(), Date::now());
+    let mut look = |choice: &Choice| {
+        let s = a.snapshot(choice, &meant, now);
+        meant = s.meant;
+        let mut ids: Vec<String> = s.result.unwrap().pulls.iter().map(|p| p.id()).collect();
+        ids.sort();
+        (s.choice.repo_levels.into_keys().collect::<Vec<_>>(), ids)
+    };
+    let name = |name: &str| Some(name.to_owned());
+    assert_eq!(look(&choice), (Vec::from_iter(name("dom/a")), vec![]));
+    for (old, new) in [("a", "z"), ("z", "Z")] {
+        g.perform("PATCH", &format!("repos/dom/{old}"), json!({"name": new}));
+        // The clock stands still, so it cannot be because the list got too old.
+        assert_eq!(look(&choice), (Vec::from_iter(name(&format!("dom/{new}"))), vec![]));
+    }
+    // A new one under the old name is not hidden.
+    g.perform("POST", "user/repos", json!({"name": "a", "auto_init": true, "private": true, "default_branch": "main"}));
+    g.perform("PUT", "repos/dom/a/collaborators/leo", json!({"permission": "write"}));
+    g.perform_as("leo", "POST", "repos/dom/a/contents/x.txt", json!({"content": "eA==", "message": "x", "branch": "main", "new_branch": "b"}));
+    g.perform_as("leo", "POST", "repos/dom/a/pulls", json!({"title": "feat: x", "head": "b", "base": "main"}));
+    assert_eq!(look(&choice).1, ["dom/a#1"]);
 }

@@ -19,7 +19,7 @@ use lgtm_notifier::{
     pairing::Paired,
     problem::Problem,
     secret_files::SecretFile,
-    settings::{Choice, LabelFilter, ReasonChoice, Settings},
+    settings::{Choice, LabelFilter, ReasonChoice, RepoLevel, Settings},
     setup_code::{DeliveryAddress, SetupCode},
     slot::Slot,
 };
@@ -336,6 +336,170 @@ fn follows_the_choice_in_the_app() {
     r.rounds(&mut n, 1);
     assert_eq!(r.arrived(), ["red a/b#1"]);
     assert_eq!(r.told("settings"), 2);
+}
+
+// MARK: Someone renames a repository
+
+/// With it, the notifier only asks for what changed.
+const NIGHT: Option<&str> = Some("Wed, 23 Dec 2026 04:26:40 GMT");
+/// Opened right now, so its age does not give away that it is not news.
+fn fresh(n: i64, now: Date) -> Value {
+    let mut p = pull(n);
+    p["created_at"] = json!(now.text());
+    p
+}
+fn hide(r: &Rig, names: &[&str], even_if_hidden: &[&str]) {
+    r.choose(|c| {
+        c.reasons.insert("new".into(), switched(true));
+        c.repo_levels = names.iter().map(|n| ((*n).into(), RepoLevel::Hidden)).collect();
+        c.even_if_hidden = even_if_hidden.iter().map(|n| (*n).into()).collect();
+    });
+}
+
+#[test]
+fn stays_hidden_under_a_new_name() {
+    for (is_own, concerns) in [(true, false), (true, true), (false, true)] {
+        // How old the list of repositories is at that moment, up to the ten minutes for which it is kept.
+        for wait in [1, 5, 9, 10] {
+            for restarts in [false, true] {
+                let mut r = Rig::new();
+                hide(&r, &["x/quiet"], &[]);
+                r.gitea().add("x/quiet", fake::Repo { is_own, concerns, ..repo(pulls(1..=1)) });
+                r.gitea().add("x/other", repo(pulls(1..=1)));
+                let mut n = r.notifier();
+                r.rounds(&mut n, wait);
+                assert_eq!(r.arrived(), ["set-up"]);
+                r.gitea().rename("x/quiet", "x/loud");
+                if restarts {
+                    n = r.notifier();
+                }
+                for i in 2..=4 {
+                    let p = fresh(i, r.now);
+                    r.gitea().repo("x/loud").pulls.push(p);
+                    r.rounds(&mut n, 7);
+                }
+                assert_eq!(r.arrived(), nothing(), "own: {is_own}, concerns: {concerns}, after {wait}, restarts: {restarts}");
+                // The others still arrive.
+                let p = fresh(2, r.now);
+                r.gitea().repo("x/other").pulls.push(p);
+                r.rounds(&mut n, 2);
+                assert_eq!(r.arrived(), ["new x/other#2", "ready x/other#2"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_exception_moves_along() {
+    let mut r = Rig::new();
+    hide(&r, &["a/b"], &["a/b"]);
+    r.set_pulls(pulls(1..=1));
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.arrived();
+    r.gitea().rename("a/b", "a/c");
+    r.rounds(&mut n, 11);
+    // What was there before is no news.
+    assert_eq!(r.arrived(), nothing());
+    let p = fresh(2, r.now);
+    r.gitea().repo("a/c").pulls.push(p);
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), ["new a/c#2", "ready a/c#2"]);
+}
+
+/// The old name is free then, and nobody has hidden what comes there.
+#[test]
+fn another_one_with_the_old_name() {
+    let mut r = Rig::new();
+    hide(&r, &["a/b"], &[]);
+    let mut n = r.notifier();
+    r.rounds(&mut n, 1);
+    r.gitea().rename("a/b", "a/c");
+    r.gitea().add("a/b", repo(vec![]));
+    r.rounds(&mut n, 11);
+    r.arrived();
+    for name in ["a/b", "a/c"] {
+        let p = fresh(1, r.now);
+        r.gitea().repo(name).pulls.push(p);
+    }
+    r.rounds(&mut n, 2);
+    assert_eq!(r.arrived(), ["new a/b#1", "ready a/b#1"]);
+}
+
+/// Later the app notices, and its settings have the names from now. That must not swap it back. Or it was faster than the notifier.
+#[test]
+fn two_swapped_their_names() {
+    for notifier_is_first in [true, false] {
+        let mut r = Rig::new();
+        r.gitea().time = NIGHT;
+        r.gitea().add("a/c", repo(vec![]));
+        let hides = |r: &Rig, hidden: &str, shown: &str| {
+            r.choose(|c| {
+                c.reasons.insert("new".into(), switched(true));
+                c.repo_levels = [(hidden.into(), RepoLevel::Hidden), (shown.into(), RepoLevel::All)].into();
+            });
+        };
+        hides(&r, "a/b", "a/c");
+        let mut n = r.notifier();
+        r.rounds(&mut n, 2);
+        r.arrived();
+        for (old, new) in [("a/b", "x/x"), ("a/c", "a/b"), ("x/x", "a/c")] {
+            r.gitea().rename(old, new);
+        }
+        for (i, app_knows) in [(1, !notifier_is_first), (2, true)] {
+            if app_knows {
+                hides(&r, "a/c", "a/b");
+            }
+            r.rounds(&mut n, 11);
+            assert_eq!(r.arrived(), nothing());
+            for name in ["a/b", "a/c"] {
+                let p = fresh(i, r.now);
+                let mut g = r.gitea();
+                let repo = g.repo(name);
+                repo.pulls.push(p.clone());
+                repo.changed = vec![p];
+            }
+            r.rounds(&mut n, 2);
+            assert_eq!(r.arrived(), [format!("new a/b#{i}"), format!("ready a/b#{i}")], "notifier first: {notifier_is_first}, app knows: {app_knows}");
+        }
+    }
+}
+
+/// Also without a choice for it. What was there before is no news under the new name, whenever the notifier hears of it.
+#[test]
+fn a_new_name_is_no_news() {
+    for wait in 1..=12 {
+        let mut r = Rig::new();
+        r.gitea().time = NIGHT;
+        r.choose(|c| drop(c.reasons.insert("new".into(), switched(true))));
+        r.set_pulls(pulls(1..=2));
+        let mut n = r.notifier();
+        r.rounds(&mut n, wait);
+        r.arrived();
+        r.gitea().rename("a/b", "a/c");
+        r.rounds(&mut n, 40);
+        assert_eq!(r.arrived(), nothing(), "after {wait}");
+    }
+}
+
+/// It loads everything again when it notices. After that it asks for as little as before.
+#[test]
+fn a_new_name_costs_requests_only_once() {
+    let mut r = Rig::new();
+    hide(&r, &["x/quiet"], &[]);
+    r.gitea().time = NIGHT;
+    r.gitea().add("x/quiet", fake::Repo { concerns: true, ..repo(pulls(1..=1)) });
+    let mut n = r.notifier();
+    let mut requests = |r: &mut Rig, rounds| {
+        r.rounds(&mut n, rounds);
+        std::mem::take(&mut *r.gitea_server.seen.lock().unwrap()).len()
+    };
+    requests(&mut r, 3);
+    let usual = requests(&mut r, 1);
+    r.gitea().rename("x/quiet", "x/loud");
+    assert!(requests(&mut r, 1) > usual);
+    requests(&mut r, 2);
+    assert_eq!(requests(&mut r, 1), usual);
 }
 
 /// Looks at Gitea every minute, and somewhere between two looks someone opens a pull request. After how many looks does it arrive?
@@ -819,7 +983,7 @@ fn another_account() {
     // Only just opened, so its age does not give away that it is not news.
     let mut new = pull(3);
     new["created_at"] = json!(r.now.text());
-    r.gitea().repos.insert("a/c".into(), repo(vec![new]));
+    r.gitea().add("a/c", repo(vec![new]));
     r.rounds(&mut n, 3);
     assert_eq!(r.arrived(), nothing());
     assert_eq!(r.told("account"), "mira");

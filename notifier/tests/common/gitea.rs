@@ -37,6 +37,12 @@ impl Clock {
 
 #[derive(Clone)]
 pub struct Repo {
+    /// Stays when someone renames it. Zero: it gets one.
+    pub id: i64,
+    /// Otherwise it is missing in the list, and only what concerns the user shows up.
+    pub is_own: bool,
+    /// Whether everything in it concerns the user.
+    pub concerns: bool,
     pub pulls: Vec<Value>,
     pub checks: Value,
     /// What the search for changes finds.
@@ -46,7 +52,7 @@ pub struct Repo {
     pub broken: Vec<(&'static str, Reply)>,
 }
 pub fn repo(pulls: Vec<Value>) -> Repo {
-    Repo { pulls, checks: check("success"), changed: vec![], labels: None, broken: vec![] }
+    Repo { id: 0, is_own: true, concerns: false, pulls, checks: check("success"), changed: vec![], labels: None, broken: vec![] }
 }
 
 pub struct Gitea {
@@ -62,14 +68,25 @@ pub struct Gitea {
 }
 impl Gitea {
     pub fn new(repos: impl IntoIterator<Item = (&'static str, Repo)>) -> Self {
-        Self {
-            repos: repos.into_iter().map(|(n, r)| (n.into(), r)).collect(),
+        let mut g = Self {
+            repos: BTreeMap::new(),
             tokens: BTreeMap::from([("good".into(), (5, "leo"))]),
             scopes: vec!["read:issue", "read:repository"],
             down: None,
             time: None,
             clock: None,
-        }
+        };
+        repos.into_iter().for_each(|(name, r)| g.add(name, r));
+        g
+    }
+    pub fn add(&mut self, name: &str, r: Repo) {
+        let id = if r.id == 0 { self.repos.values().map(|r| r.id).max().unwrap_or(0) + 1 } else { r.id };
+        self.repos.insert(name.into(), Repo { id, ..r });
+    }
+    /// Under the old name there is nothing any more. The real one redirects there, which the notifier does not follow either.
+    pub fn rename(&mut self, old: &str, new: &str) {
+        let r = self.repos.remove(old).unwrap();
+        self.repos.insert(new.into(), r);
     }
     pub fn repo(&mut self, name: &str) -> &mut Repo {
         self.repos.get_mut(name).unwrap()
@@ -94,7 +111,7 @@ impl Gitea {
             "search" => {
                 // Without a number above zero, all repositories of the server would come back.
                 assert_eq!(r.value("uid"), Some(id.to_string().as_str()));
-                page(r, self.repos.keys().enumerate().map(|(i, name)| json!({"id": i + 1, "full_name": name})).collect(), |p| json!({"ok": true, "data": p}))
+                page(r, self.repos.iter().filter(|(_, r)| r.is_own).map(|(name, r)| json!({"id": r.id, "full_name": name})).collect(), |p| json!({"ok": true, "data": p}))
             }
             "issues/search" => self.search(r),
             _ => {
@@ -106,20 +123,18 @@ impl Gitea {
     fn search(&self, r: &Request) -> Reply {
         let only_changes = r.value("since").is_some();
         assert_eq!((r.value("type"), r.value("state")), (Some("pulls"), Some(if only_changes { "all" } else { "open" })));
-        // Nothing here concerns the user directly.
-        let Some(owner) = r.value("owner") else {
-            assert!(r.query.iter().any(|(_, v)| v == "true"));
-            return page(r, vec![], Value::Array);
-        };
+        let owner = r.value("owner");
+        assert!(owner.is_some() || r.query.iter().any(|(_, v)| v == "true"));
+        let is_found = |name: &str, repo: &Repo| owner.map_or(repo.concerns && r.value("created").is_some(), |o| name.split('/').next().unwrap().eq_ignore_ascii_case(o));
         let mut hits = vec![];
         // Like the real one, it does not care about upper and lower case.
-        for (i, (name, repo)) in self.repos.iter().enumerate().filter(|(_, (n, _))| n.split('/').next().unwrap().eq_ignore_ascii_case(owner)) {
+        for (name, repo) in self.repos.iter().filter(|(n, repo)| is_found(n, repo)) {
             let since = r.value("since").map(|s| Date::read(s).unwrap());
             let all = if only_changes && self.clock.is_none() { &repo.changed } else { &repo.pulls };
             for p in all.iter().filter(|p| self.clock.is_none_or(|c| c.finds(p, since))) {
-                let id = (i as i64 + 1) * 1000 + p["number"].as_i64().unwrap();
+                let id = repo.id * 1000 + p["number"].as_i64().unwrap();
                 hits.push(
-                    json!({"id": id, "number": p["number"], "repository": {"full_name": name}, "state": p.get("state").unwrap_or(&json!("open")), "updated_at": p["updated_at"]}),
+                    json!({"id": id, "number": p["number"], "repository": {"id": repo.id, "full_name": name}, "state": p.get("state").unwrap_or(&json!("open")), "updated_at": p["updated_at"]}),
                 );
             }
         }

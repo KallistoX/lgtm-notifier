@@ -22,6 +22,7 @@ pub mod problem;
 pub mod proxy;
 pub mod qr;
 pub mod relay;
+pub mod renamed;
 pub mod rules;
 pub mod secret_files;
 pub mod server;

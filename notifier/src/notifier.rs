@@ -243,7 +243,8 @@ impl Notifier {
         if is_due(self.checked, CHECK_INTERVAL, now) {
             self.check(now)?;
         }
-        let s = self.gitea().snapshot(choice, now);
+        let meant = self.keeper.memory.repos.clone();
+        let s = self.gitea().snapshot(choice, &meant, now);
         self.schedule(s.pause.is_some(), s.pause.and_then(|p| p.after), now);
         let overview = s.result?;
 
@@ -257,7 +258,8 @@ impl Notifier {
         let outcome = self.change(|m| {
             m.access_reported = false;
             m.healthy_until = healthy_until;
-            m.state.compare(&overview, choice, &catalog, now)
+            m.repos = s.meant;
+            m.state.compare(&overview, &s.choice, &catalog, now)
         })?;
         if s.pause.is_none()
             && let Some(again) = outcome.look_again

@@ -118,7 +118,7 @@ What you want to hear about is set under `environment:`, and counts after `docke
 | `GITEA_URL` | The address of your Gitea, as in the browser | required |
 | `DETAILS` | `neutral`: every notification only says that a pull request is waiting, and opens the list in Gitea. `full`: it names the repository, the number, the title and the state of the checks, and opens the pull request | `neutral` |
 | `EVENTS` | What to hear about, with commas in between: `ready` to merge, checks `failed`, `new` | `ready` |
-| `REPOS` | For single repositories: `owner/a=hidden, owner/b=mine, owner/c=all` | everything where you may merge, elsewhere only your own pull requests |
+| `REPOS` | For single repositories: `owner/a=hidden, owner/b=mine, owner/c=all`. Still counts after someone renames one | everything where you may merge, elsewhere only your own pull requests |
 | `AUTOMERGE_LABELS` | Pull requests with one of these labels get merged without you, so you only hear about them if something is wrong. With commas in between | none |
 
 There is no app that shows what is wrong, so the notifier sends that through ntfy as well: at once if someone has to do something, after an hour if Gitea does not answer, and then once a day until it is solved.
@@ -228,6 +228,8 @@ networks:
 | `Cannot send through ntfy` | Usually passes on its own. What still applies then is sent later. If it says that ntfy takes no more messages, you may have reached its limit for today |
 
 **A pull request looks ready, but nothing arrives?** If the branch protection blocks outdated pull requests, the notifier only reports it as ready once it is up to date with its target branch. It can only see that rule if the account of its token is an administrator of the repository.
+
+**Someone renamed a repository?** What you chose for it, such as hiding it, goes on under the new name. That works if the notifier has seen it under the old one since you chose it.
 
 **Watch it yourself.** Nobody tells you when the notifier itself stops, so monitor it like your other services:
 

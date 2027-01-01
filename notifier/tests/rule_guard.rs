@@ -7,7 +7,7 @@ use std::{
 };
 
 /// These name and describe something, or say what already happened. Everything else may only be read in `src/rules/`, so a new field is locked at first.
-const HARMLESS: [&str; 31] = [
+const HARMLESS: [&str; 32] = [
     "additions",
     "base",
     "body",
@@ -15,6 +15,7 @@ const HARMLESS: [&str; 31] = [
     "commit",
     "context",
     "created_at",
+    "data",
     "deletions",
     "description",
     "filename",

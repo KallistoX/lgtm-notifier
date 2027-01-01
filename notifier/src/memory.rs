@@ -1,7 +1,7 @@
 //! What has to survive a restart. The Swift notifier reads and writes the same file, so that people can go back to it. It drops a whole part if one of the
 //! fields it knows is missing there. New fields need `#[serde(default)]`, otherwise a file from an older version could no longer be read.
 
-use crate::{date::Date, json, keys::SenderKey};
+use crate::{date::Date, json, keys::SenderKey, renamed::Meant};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -28,6 +28,9 @@ pub struct Memory {
     pub app: Option<AppMemory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ntfy: Option<NtfyMemory>,
+    /// So that a choice for a repository stays when someone renames it.
+    #[serde(skip_serializing_if = "Meant::is_empty")]
+    pub repos: Meant,
 }
 
 /// What is known about each pull request and has already been sent.
@@ -143,6 +146,7 @@ impl Memory {
                 announced: app["announced"].as_bool().unwrap_or(false),
             }),
             ntfy: part(&v["ntfy"]),
+            repos: part(&v["repos"]).unwrap_or_default(),
         })
     }
 }
@@ -230,6 +234,7 @@ mod tests {
             healthy_until: Some(Date(819_722_060.1)),
             app: Some(AppMemory { code: "c".into(), key: SenderKey::from_bytes([5; 32]), number: 4, welcomed: true, announced: true }),
             ntfy: Some(NtfyMemory { told: Some(Told { since: Date(819_720_200.5), last: None }), ..NtfyMemory::new("https://git.test".into(), "f".into()) }),
+            repos: Meant { numbers: BTreeMap::from([("example/web".into(), 3)]), settings: "s".into() },
         }
     }
 
@@ -275,6 +280,7 @@ mod tests {
         assert_eq!(without("/state", json!(null)), Memory { state: NotificationState::default(), ..full.clone() });
         assert_eq!(without("/app/key", json!({"key": "AAAA"})), Memory { app: None, ..full.clone() });
         assert_eq!(without("/ntfy/key", json!({"key": "AAAA"})), Memory { ntfy: None, ..full.clone() });
+        assert_eq!(without("/repos/numbers/example~1web", json!("?")), Memory { repos: Meant::default(), ..full.clone() });
         assert_eq!(without("/app/number", json!("?")).app.unwrap().number, 0);
         // Written by a later version, or by an older one.
         let mut other = whole.clone();
